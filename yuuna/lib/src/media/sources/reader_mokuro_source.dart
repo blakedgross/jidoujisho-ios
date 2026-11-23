@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:filesystem_picker/filesystem_picker.dart';
@@ -200,32 +201,36 @@ class ReaderMokuroSource extends ReaderMediaSource {
     );
   }
 
-  /// Native folder picker that copies the picked folder into the app's
-  /// Documents folder. See FolderImportPlugin in the iOS Runner.
+  /// Native picker for importing a folder and its images into app storage.
   static const MethodChannel _folderImportChannel =
       MethodChannel('app.arianneorpilla.yuuna/folder_import');
 
-  /// Let the user pick a volume's folder anywhere in Files and bring it into
-  /// the app's Documents/Mokuro folder, where the reader can load it.
+  /// Let the user pick a volume's folder from a system document provider and
+  /// bring it into the app's Documents/Mokuro folder.
   /// Returns the local folder, or null if cancelled or the import failed.
   Future<Directory?> importFolderFromFiles({
     required BuildContext context,
     required AppModel appModel,
   }) async {
     /// The picker covers this; it shows while the folder is copied.
-    showDialog(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progress = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 24),
-            Expanded(child: Text(t.import_in_progress)),
-          ],
+      builder: (context) => PopScope(
+        canPop: !Platform.isAndroid,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 24),
+              Expanded(child: Text(t.import_in_progress)),
+            ],
+          ),
         ),
       ),
     );
+    unawaited(navigator.push(progress));
 
     try {
       String? folder = await _folderImportChannel.invokeMethod<String>(
@@ -240,8 +245,10 @@ class ReaderMokuroSource extends ReaderMediaSource {
       Fluttertoast.showToast(msg: e.message ?? e.code);
       return null;
     } finally {
-      if (context.mounted) {
-        Navigator.pop(context);
+      if (progress.isCurrent) {
+        navigator.pop();
+      } else if (progress.isActive) {
+        navigator.removeRoute(progress);
       }
     }
   }
@@ -251,32 +258,54 @@ class ReaderMokuroSource extends ReaderMediaSource {
       {required BuildContext context,
       required WidgetRef ref,
       required AppModel appModel}) async {
-    List<Directory> rootDirectories =
-        await appModel.getFilePickerDirectoriesForMediaType(mediaType);
+    bool importFolder = Platform.isIOS;
+    if (Platform.isAndroid) {
+      // Keep direct access to local storage, including locations Android's
+      // system picker cannot grant as a whole directory.
+      final mode = await showDialog<bool>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text(t.pick_file),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t.dialog_browse),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('${t.dialog_import} ${t.dialog_directory}'),
+            ),
+          ],
+        ),
+      );
+      if (mode == null) {
+        return;
+      }
+      importFolder = mode;
+    }
 
-    List<String> usedFiles = appModel
-        .getMediaSourceHistory(mediaSource: this)
-        .map((item) => item.mediaIdentifier)
-        .map((e) => e.replaceAll('file://', ''))
-        .toList();
+    if (!context.mounted) {
+      return;
+    }
+    final List<Directory> rootDirectories;
 
     Iterable<String>? filePaths;
 
-    /// iOS keeps files in the Files app, so pick the volume's folder there.
-    /// A folder with a single volume opens directly; otherwise the volume is
-    /// chosen from inside the imported folder.
-    if (Platform.isIOS && context.mounted) {
+    // A folder with a single volume opens directly; otherwise choose a
+    // volume from inside the imported folder.
+    if (importFolder) {
       Directory? folder =
           await importFolderFromFiles(context: context, appModel: appModel);
       if (folder == null) {
         return;
       }
 
-      List<String> volumes = folder
-          .listSync(recursive: true)
-          .whereType<File>()
+      List<String> volumes = await folder
+          .list(recursive: true, followLinks: false)
+          .where((entry) => entry is File)
           .map((file) => file.path)
           .where((filePath) => filePath.toLowerCase().endsWith('.html'))
+          .take(2)
           .toList();
       if (volumes.isEmpty) {
         Fluttertoast.showToast(msg: t.invalid_mokuro_file);
@@ -286,9 +315,18 @@ class ReaderMokuroSource extends ReaderMediaSource {
         filePaths = volumes;
       }
       rootDirectories = [folder];
+    } else {
+      rootDirectories =
+          await appModel.getFilePickerDirectoriesForMediaType(mediaType);
     }
 
     if (filePaths == null && context.mounted) {
+      List<String> usedFiles = appModel
+          .getMediaSourceHistory(mediaSource: this)
+          .map((item) => item.mediaIdentifier)
+          .map((e) => e.replaceAll('file://', ''))
+          .toList();
+
       filePaths = await FilesystemPicker.open(
         allowedExtensions: ['.html'],
         context: context,
@@ -304,50 +342,72 @@ class ReaderMokuroSource extends ReaderMediaSource {
       );
     }
 
-    if (filePaths == null || filePaths.isEmpty) {
+    if (!context.mounted || filePaths == null || filePaths.isEmpty) {
       return;
     }
 
     String filePath = filePaths.first;
-    String fileBasename = path.basename(filePath);
-
-    String directory = path.dirname(filePath);
-    String directoryBasename = path.basename(directory);
-
-    String parentDirectory = path.dirname(directory);
-
     appModel.setLastPickedDirectory(
       type: ReaderMediaType.instance,
       directory: Directory(path.dirname(filePath)),
     );
 
+    // Validate without decoding a volume's images or leaving a second
+    // WebView alive while the reader is open.
+    final validation = Completer<MediaItem?>();
+    bool validating = false;
     HeadlessInAppWebView webView = HeadlessInAppWebView(
       initialSettings: InAppWebViewSettings(
         allowFileAccessFromFileURLs: true,
         allowUniversalAccessFromFileURLs: true,
+        loadsImagesAutomatically: !Platform.isAndroid,
       ),
-      initialUrlRequest: URLRequest(
-        url: WebUri(
-            'file://$parentDirectory/${Uri.encodeComponent(directoryBasename)}/${Uri.encodeComponent(fileBasename)}'),
-      ),
+      initialUrlRequest: URLRequest(url: WebUri(Uri.file(filePath).toString())),
+      onRenderProcessGone: (controller, detail) {
+        if (!validation.isCompleted) {
+          validation.complete(null);
+        }
+      },
+      onReceivedError: (controller, request, error) {
+        if (request.isForMainFrame == true && !validation.isCompleted) {
+          validation.complete(null);
+        }
+      },
       onLoadStop: (controller, url) async {
-        MediaItem? item = await generateMediaItemFromWebView(
-          appModel: appModel,
-          controller: controller,
-        );
-        if (item == null) {
-          Fluttertoast.showToast(msg: t.invalid_mokuro_file);
-        } else {
-          appModel.openMedia(
-            item: item,
-            ref: ref,
-            mediaSource: this,
+        if (validating || validation.isCompleted) {
+          return;
+        }
+        validating = true;
+        MediaItem? item;
+        try {
+          item = await generateMediaItemFromWebView(
+            appModel: appModel,
+            controller: controller,
           );
+        } catch (error) {
+          debugPrint('Could not validate the Mokuro volume: $error');
+        }
+        if (!validation.isCompleted) {
+          validation.complete(item);
         }
       },
     );
 
-    await webView.run();
+    MediaItem? item;
+    try {
+      await webView.run();
+      item = await validation.future;
+    } finally {
+      await webView.dispose();
+    }
+    if (!context.mounted) {
+      return;
+    }
+    if (item == null) {
+      Fluttertoast.showToast(msg: t.invalid_mokuro_file);
+    } else {
+      appModel.openMedia(item: item, ref: ref, mediaSource: this);
+    }
   }
 
   /// Generate a media item given a WebView.

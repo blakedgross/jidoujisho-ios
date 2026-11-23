@@ -150,6 +150,9 @@ public class MainActivity extends AudioServiceActivity {
     @Override
     public void configureFlutterEngine(@NonNull FlutterEngine flutterEngine) {
         super.configureFlutterEngine(flutterEngine);
+        if (!flutterEngine.getPlugins().has(FolderImportPlugin.class)) {
+            flutterEngine.getPlugins().add(new FolderImportPlugin());
+        }
 
         new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), ANKIDROID_CHANNEL)
             .setMethodCallHandler(
@@ -199,7 +202,8 @@ public class MainActivity extends AudioServiceActivity {
                             addDefaultModel();
                             break;
                         case "requestAnkidroidPermissions":
-                            if (mAnkiDroid.shouldRequestPermission()) {
+                            if (AnkiDroidHelper.isApiAvailable(context)
+                                    && mAnkiDroid.shouldRequestPermission()) {
                                 mAnkiDroid.requestPermission(MainActivity.this, AD_PERM_REQUEST);
                             }
                             result.success(true);

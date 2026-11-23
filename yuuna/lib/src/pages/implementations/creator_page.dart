@@ -45,6 +45,9 @@ class CreatorPage extends BasePage {
 class _CreatorPageState extends BasePageState<CreatorPage> {
   bool get isCardEditing => !widget.editEnhancements && !widget.editFields;
 
+  bool get _queuesAnkiPackages =>
+      appModel.androidDeviceInfo != null && appModel.usesAnkiPackageExport;
+
   /// Decks offered in the dropdown. Anki package export can add to these.
   late final List<String> _decks = List.of(widget.decks);
 
@@ -352,7 +355,7 @@ class _CreatorPageState extends BasePageState<CreatorPage> {
               ),
               const Space.small(),
               Text(
-                t.creator_export_card,
+                _queuesAnkiPackages ? 'Queue card' : t.creator_export_card,
                 style: textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: isExportable ? activeTextColor : inactiveTextColor,
@@ -801,7 +804,9 @@ class _CreatorPageState extends BasePageState<CreatorPage> {
                 style: TextStyle(fontSize: textTheme.labelSmall?.fontSize),
               ),
               JidoujishoMarquee(
-                text: appModel.lastSelectedMappingName,
+                text: isCardEditing && _queuesAnkiPackages
+                    ? 'Anki package (.apkg)'
+                    : appModel.lastSelectedMappingName,
                 style: TextStyle(fontSize: textTheme.titleMedium?.fontSize),
               ),
             ],
@@ -1174,7 +1179,7 @@ class _CreatorPageState extends BasePageState<CreatorPage> {
         buildSearchClearButton(),
         const Space.small(),
         buildManageEnhancementsButton(),
-        buildSwitchProfilesButton(),
+        if (!_queuesAnkiPackages) buildSwitchProfilesButton(),
         const Space.extraSmall(),
       ];
     }

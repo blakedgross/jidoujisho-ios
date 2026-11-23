@@ -29,7 +29,6 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:remove_emoji/remove_emoji.dart';
-import 'package:restart_app/restart_app.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:subtitle/subtitle.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -157,13 +156,35 @@ class AppModel with ChangeNotifier {
   AndroidDeviceInfo? get androidDeviceInfo => _androidDeviceInfo;
   AndroidDeviceInfo? _androidDeviceInfo;
 
-  /// Queues cards and writes Anki packages on platforms without AnkiDroid.
-  /// Null on Android, which exports through the AnkiDroid API.
-  AnkiPackageExporter? _ankiPackageExporter;
+  /// Use a smaller decoded-image budget on Android devices with 2 GiB of RAM
+  /// or less, even when the vendor does not flag the device as low-RAM.
+  bool get usesLowMemoryImageBudget {
+    final info = _androidDeviceInfo;
+    return info != null && (info.isLowRamDevice || info.physicalRamSize <= 2048);
+  }
+
+  /// The on-disk package queue is independent of the current destination.
+  late final AnkiPackageExporter _ankiPackageExporter = AnkiPackageExporter(
+      Directory(path.join(_databaseDirectory.path, 'ankiPackageQueue')));
+  bool _ankiPackageBusy = false;
+
+  bool get _usesAndroidAnkiPackageExport =>
+      Platform.isAndroid && usesAnkiPackageExport;
+
+  static const _directAnkiDeckPreference = 'last_selected_deck';
+  String get _ankiDeckPreference => _usesAndroidAnkiPackageExport
+      ? 'last_selected_anki_package_deck'
+      : _directAnkiDeckPreference;
+
+  String get _duplicateCheckModelsPreference => _usesAndroidAnkiPackageExport
+      ? 'anki_package_duplicate_check_models'
+      : 'duplicate_check_models';
 
   /// Whether cards are exported as Anki packages rather than through the
   /// AnkiDroid API.
-  bool get usesAnkiPackageExport => _ankiPackageExporter != null;
+  bool get usesAnkiPackageExport =>
+      !Platform.isAndroid ||
+      _preferences.get('use_anki_package_export', defaultValue: false) == true;
 
   /// Used for caching images and audio produced from media seeds.
   DefaultCacheManager get cacheManager => _cacheManager;
@@ -1300,10 +1321,6 @@ class AppModel with ChangeNotifier {
         path.join(appDirectory.path, 'dictionaryImportWorkingDirectory'));
     _exportDirectory = await prepareJidoujishoDirectory();
     _alternateExportDirectory = await prepareFallbackJidoujishoDirectory();
-    if (!Platform.isAndroid) {
-      _ankiPackageExporter = AnkiPackageExporter(
-          Directory(path.join(_databaseDirectory.path, 'ankiPackageQueue')));
-    }
     _webArchiveDirectory =
         Directory(path.join(appDirectory.path, 'webArchive'));
 
@@ -1363,6 +1380,10 @@ class AppModel with ChangeNotifier {
       await rebaseSandboxPaths();
     }
 
+    if (usesLowMemoryImageBudget) {
+      return;
+    }
+
     /// Preloads the search database in memory.
     searchDictionary(
       searchTerm: targetLanguage.helloWorld,
@@ -1406,11 +1427,7 @@ class AppModel with ChangeNotifier {
     } else {
       await _preferences.put('is_dark_mode', darkMode);
     }
-    if (Platform.isAndroid) {
-      Restart.restartApp();
-    } else {
-      notifyListeners();
-    }
+    notifyListeners();
   }
 
   /// Get the target language from persisted preferences.
@@ -1423,11 +1440,8 @@ class AppModel with ChangeNotifier {
   }
 
   /// Get the last selected deck from persisted preferences.
-  String get lastSelectedDeckName {
-    String deckName =
-        _preferences.get('last_selected_deck', defaultValue: 'Default');
-    return deckName;
-  }
+  String get lastSelectedDeckName =>
+      _preferences.get(_ankiDeckPreference, defaultValue: 'Default');
 
   /// Get the target language from persisted preferences.
   DictionaryFormat get lastSelectedDictionaryFormat {
@@ -1459,10 +1473,7 @@ class AppModel with ChangeNotifier {
   /// always be guaranteed to have a result, as it is impossible to delete the
   /// default mapping.
   AnkiMapping get lastSelectedMapping {
-    String mappingName = _preferences.get(
-      'last_selected_mapping',
-      defaultValue: mappings.first.label,
-    );
+    String mappingName = lastSelectedMappingName;
 
     AnkiMapping mapping = _database.ankiMappings
             .where()
@@ -1479,6 +1490,10 @@ class AppModel with ChangeNotifier {
   /// Get the last selected mapping's name from persisted preferences. This is
   /// faster than getting the mapping specifically from the database.
   String get lastSelectedMappingName {
+    // Keep the direct profile selected while using Standard for packages.
+    if (_usesAndroidAnkiPackageExport) {
+      return AnkiMapping.standardProfileName;
+    }
     String mappingName = _preferences.get('last_selected_mapping',
         defaultValue: mappings.first.label);
     return mappingName;
@@ -1519,7 +1534,7 @@ class AppModel with ChangeNotifier {
   /// Persist a new last selected deck name. This is called when the user
   /// changes the selected deck to map in the creator.
   Future<void> setLastSelectedDeck(String deckName) async {
-    await _preferences.put('last_selected_deck', deckName);
+    await _preferences.put(_ankiDeckPreference, deckName);
   }
 
   /// Persist a new last selected model name. This is called when the user
@@ -1881,6 +1896,10 @@ class AppModel with ChangeNotifier {
     );
     searchTerm = searchTerm.replaceAll(loneSurrogate, ' ');
 
+    if (searchTerm.trim().isEmpty) {
+      return DictionarySearchResult(searchTerm: searchTerm);
+    }
+
     ReceivePort receivePort = ReceivePort();
     receivePort.listen((message) {
       debugPrint(message.toString());
@@ -1896,17 +1915,18 @@ class AppModel with ChangeNotifier {
       sendPort: receivePort.sendPort,
     );
 
-    if (params.searchTerm.trim().isEmpty) {
-      return DictionarySearchResult(searchTerm: searchTerm);
-    }
-
     /// Searching also persists the result in the database. This is useful for
     /// dictionary search history, as well as allowing a result to be linked
     /// to the actual data, rather than duplicating that data within the
     /// database, which is not ideal for storage purposes.
-    _searchOperation =
-        cancelable.compute(targetLanguage.prepareSearchResults, params);
-    int? id = await _searchOperation?.value;
+    final int? id;
+    try {
+      _searchOperation =
+          cancelable.compute(targetLanguage.prepareSearchResults, params);
+      id = await _searchOperation?.value;
+    } finally {
+      receivePort.close();
+    }
 
     if (id == null) {
       return DictionarySearchResult(searchTerm: searchTerm);
@@ -1916,6 +1936,9 @@ class AppModel with ChangeNotifier {
         _database.dictionarySearchResults.getSync(id);
 
     if (result != null && result.headingIds.isNotEmpty) {
+      if (usesLowMemoryImageBudget && _dictionarySearchCache.length >= 128) {
+        _dictionarySearchCache.remove(_dictionarySearchCache.keys.first);
+      }
       _dictionarySearchCache['$searchTerm/$overrideMaximumTerms'] = result;
       return result;
     } else {
@@ -2032,12 +2055,50 @@ class AppModel with ChangeNotifier {
   static const MethodChannel methodChannel =
       MethodChannel('app.arianneorpilla.yuuna/anki');
 
+  /// Let Android users choose a destination without contacting AnkiDroid.
+  Future<void> showAnkiDestinationMenu() async {
+    final usePackage = usesAnkiPackageExport;
+    final selection = await showDialog<bool>(
+      context: navigatorKey.currentContext!,
+      builder: (context) => SimpleDialog(
+        title: const Text('Anki destination'),
+        children: [
+          ListTile(
+            onTap: () => Navigator.pop(context, false),
+            leading: Icon(usePackage
+                ? Icons.radio_button_off
+                : Icons.radio_button_checked),
+            title: const Text('AnkiDroid (direct)'),
+            subtitle: const Text('Add cards directly using your export profile.'),
+          ),
+          ListTile(
+            onTap: () => Navigator.pop(context, true),
+            leading: Icon(usePackage
+                ? Icons.radio_button_checked
+                : Icons.radio_button_off),
+            title: const Text('Anki package (.apkg)'),
+            subtitle: const Text('Queue cards to share from the home menu. '
+                'AnkiDroid is not required.'),
+          ),
+        ],
+      ),
+    );
+    if (selection == null || selection == usePackage) {
+      return;
+    }
+    await _preferences.put('use_anki_package_export', selection);
+    notifyListeners();
+    if (!selection) {
+      await requestAnkidroidPermissions();
+    }
+  }
+
   /// Shows the AnkiDroid API message. Called when an Anki-related API get call
   /// fails.
   Future<void> showAnkidroidApiMessage() async {
     await requestAnkidroidPermissions();
 
-    await showDialog(
+    final changeDestination = await showDialog<bool>(
       barrierDismissible: true,
       context: _navigatorKey.currentContext!,
       builder: (context) => AlertDialog(
@@ -2046,6 +2107,10 @@ class AppModel with ChangeNotifier {
           t.error_ankidroid_api_content,
         ),
         actions: [
+          TextButton(
+            child: const Text('CHANGE ANKI DESTINATION'),
+            onPressed: () => Navigator.pop(context, true),
+          ),
           TextButton(
             child: Text(t.dialog_launch_ankidroid),
             onPressed: () async {
@@ -2064,12 +2129,15 @@ class AppModel with ChangeNotifier {
         ],
       ),
     );
+    if (changeDestination == true) {
+      await showAnkiDestinationMenu();
+    }
   }
 
   /// Used to ask for AnkiDroid database permissions. Should be called at
   /// startup.
   Future<void> requestAnkidroidPermissions() async {
-    if (!Platform.isAndroid) {
+    if (usesAnkiPackageExport) {
       return;
     }
     await methodChannel.invokeMethod('requestAnkidroidPermissions');
@@ -2142,11 +2210,10 @@ class AppModel with ChangeNotifier {
     return File(imagePath);
   }
 
-  /// Get a list of decks from the Anki background service that can be used
-  /// for export.
+  /// Get the decks offered by the current Anki destination.
   Future<List<String>> getDecks() async {
-    if (_ankiPackageExporter != null) {
-      return _ankiPackageExporter!.decks;
+    if (usesAnkiPackageExport) {
+      return _ankiPackageExporter.decks;
     }
 
     try {
@@ -2155,6 +2222,12 @@ class AppModel with ChangeNotifier {
       List<String> decks = result.values.toList().cast<String>();
 
       decks.sort((a, b) => a.compareTo(b));
+      final selected =
+          _preferences.get(_directAnkiDeckPreference, defaultValue: 'Default');
+      if (decks.isNotEmpty && !decks.contains(selected)) {
+        await _preferences.put(_directAnkiDeckPreference,
+            decks.contains('Default') ? 'Default' : decks.first);
+      }
       return decks;
     } catch (e) {
       await showAnkidroidApiMessage();
@@ -2218,8 +2291,10 @@ class AppModel with ChangeNotifier {
   /// Given a value and a model name, checks if there are cards that have a
   /// first field with a matching value.
   Future<bool> checkForDuplicates(String key) async {
-    if (_ankiPackageExporter != null) {
-      return _ankiPackageExporter!.hasDuplicate(key);
+    if (usesAnkiPackageExport) {
+      return (!_usesAndroidAnkiPackageExport ||
+              duplicateCheckModels.contains(AnkiMapping.standardModelName)) &&
+          _ankiPackageExporter.hasDuplicate(key);
     }
 
     try {
@@ -2244,6 +2319,37 @@ class AppModel with ChangeNotifier {
     required String deck,
     required Function() onSuccess,
   }) async {
+    final exporter = usesAnkiPackageExport ? _ankiPackageExporter : null;
+    final androidPackage = Platform.isAndroid && exporter != null;
+    if (androidPackage && !_beginAnkiPackageOperation()) {
+      return;
+    }
+    try {
+      // The package exporter expects canonical fields, even if the user
+      // changed the Standard profile's AnkiDroid mapping.
+      await _addNote(
+        creatorFieldValues: creatorFieldValues,
+        mapping: androidPackage
+            ? AnkiMapping.defaultMapping(language: targetLanguage, order: 0)
+            : mapping,
+        deck: deck,
+        onSuccess: onSuccess,
+        exporter: exporter,
+      );
+    } finally {
+      if (androidPackage) {
+        _ankiPackageBusy = false;
+      }
+    }
+  }
+
+  Future<void> _addNote({
+    required CreatorFieldValues creatorFieldValues,
+    required AnkiMapping mapping,
+    required String deck,
+    required Function() onSuccess,
+    required AnkiPackageExporter? exporter,
+  }) async {
     if (mapping.isExportFieldsEmpty) {
       Fluttertoast.showToast(
         msg: t.export_profile_empty,
@@ -2267,10 +2373,12 @@ class AppModel with ChangeNotifier {
 
       String? imageFileName;
       if (exportFile.existsSync()) {
-        imageFileName = await addFileToMedia(
+        imageFileName = await _addFileToMedia(
           exportFile: exportFile,
           preferredName: preferredName,
           mimeType: 'image',
+          exporter: exporter,
+          fallback: Platform.isAndroid && exporter != null,
         );
 
         exportedImages[field] = imageFileName;
@@ -2288,10 +2396,12 @@ class AppModel with ChangeNotifier {
 
       String? audioFileName;
       if (exportFile.existsSync()) {
-        audioFileName = await addFileToMedia(
+        audioFileName = await _addFileToMedia(
           exportFile: exportFile,
           preferredName: preferredName,
           mimeType: 'audio',
+          exporter: exporter,
+          fallback: Platform.isAndroid && exporter != null,
         );
 
         exportedAudio[field] = audioFileName;
@@ -2309,12 +2419,12 @@ class AppModel with ChangeNotifier {
     List<String> tags =
         creatorFieldValues.textValues[TagsField.instance]?.split(' ') ?? [];
 
-    if (_ankiPackageExporter != null) {
-      _ankiPackageExporter!.addNote(deck: deck, fields: fields, tags: tags);
+    if (exporter != null) {
+      exporter.addNote(deck: deck, fields: fields, tags: tags);
       Fluttertoast.showToast(
         msg: t.card_queued_for_anki_package(
           deck: deck,
-          count: _ankiPackageExporter!.pendingNotes.length,
+          count: exporter.pendingNotes.length,
         ),
         toastLength: Toast.LENGTH_SHORT,
         gravity: ToastGravity.BOTTOM,
@@ -2360,10 +2470,11 @@ class AppModel with ChangeNotifier {
   /// [preferredName] is used as a prefix to the file when exported to the
   /// media store. Returns the name of the file once successfully added to
   /// Anki media.
-  Future<String> addFileToMedia({
+  Future<String> _addFileToMedia({
     required File exportFile,
     required String preferredName,
     required String mimeType,
+    required AnkiPackageExporter? exporter,
     bool fallback = false,
   }) async {
     late File destinationFile;
@@ -2400,8 +2511,8 @@ class AppModel with ChangeNotifier {
       exportFile.copySync(destinationPath);
     }
 
-    if (_ankiPackageExporter != null) {
-      String name = _ankiPackageExporter!.addMedia(
+    if (exporter != null) {
+      String name = exporter.addMedia(
         file: destinationFile,
         preferredName: preferredName,
       );
@@ -2434,10 +2545,11 @@ class AppModel with ChangeNotifier {
 
         rethrow;
       } else {
-        return addFileToMedia(
+        return _addFileToMedia(
           exportFile: exportFile,
           preferredName: preferredName,
           mimeType: mimeType,
+          exporter: exporter,
           fallback: true,
         );
       }
@@ -2446,7 +2558,7 @@ class AppModel with ChangeNotifier {
 
   /// Remember a new deck name for Anki package export.
   void addAnkiPackageDeck(String name) {
-    _ankiPackageExporter!.addDeck(name);
+    _ankiPackageExporter.addDeck(name);
     notifyListeners();
   }
 
@@ -2495,11 +2607,35 @@ class AppModel with ChangeNotifier {
     ];
   }
 
+  // Android can change destinations while the share sheet is being prepared.
+  // Keep queue/media writes out of the snapshot-to-handoff interval.
+  bool _beginAnkiPackageOperation() {
+    if (_ankiPackageBusy) {
+      Fluttertoast.showToast(msg: 'Anki package operation in progress.');
+      return false;
+    }
+    _ankiPackageBusy = true;
+    return true;
+  }
+
   /// Write queued cards to an Anki package in the Documents folder (visible
   /// in the Files app) and open the share sheet so it can be sent to a
   /// computer. The queue is cleared once the package is handed off.
   Future<void> exportAnkiPackage() async {
-    AnkiPackageExporter exporter = _ankiPackageExporter!;
+    if (Platform.isAndroid && !_beginAnkiPackageOperation()) {
+      return;
+    }
+    try {
+      await _exportAnkiPackage();
+    } finally {
+      if (Platform.isAndroid) {
+        _ankiPackageBusy = false;
+      }
+    }
+  }
+
+  Future<void> _exportAnkiPackage() async {
+    final exporter = _ankiPackageExporter;
     int count = exporter.pendingNotes.length;
     if (count == 0) {
       Fluttertoast.showToast(
@@ -2542,10 +2678,18 @@ class AppModel with ChangeNotifier {
     if (result.status == ShareResultStatus.dismissed) {
       return;
     }
+    if (Platform.isAndroid && result.status != ShareResultStatus.success) {
+      Fluttertoast.showToast(
+        msg: 'Share could not be confirmed. Cards are still queued.',
+      );
+      return;
+    }
 
     exporter.markExported();
     Fluttertoast.showToast(
-      msg: t.anki_package_exported(count: count),
+      msg: Platform.isAndroid
+          ? 'Shared $count cards. Import the .apkg file in Anki.'
+          : t.anki_package_exported(count: count),
       toastLength: Toast.LENGTH_LONG,
       gravity: ToastGravity.BOTTOM,
     );
@@ -2651,6 +2795,10 @@ class AppModel with ChangeNotifier {
     required BuildContext context,
     required AnkiMapping mapping,
   }) async {
+    if (_usesAndroidAnkiPackageExport) {
+      return;
+    }
+
     final navigator = Navigator.of(context);
 
     /// Ensure that the following case never happens to the default profile.
@@ -3501,7 +3649,7 @@ class AppModel with ChangeNotifier {
     /// iOS has no external storage roots; the app's Documents folder is the
     /// user-visible root in the Files app.
     List<String> paths = Platform.isAndroid
-        ? await ExternalPath.getExternalStorageDirectories()
+        ? await ExternalPath.getExternalStorageDirectories() ?? []
         : [sharedDocumentsDirectory.path];
     for (String path in paths) {
       Directory directory = Directory(path);
@@ -3966,14 +4114,14 @@ class AppModel with ChangeNotifier {
 
   /// Get the list of model names that will be checked for duplicates.
   List<String> get duplicateCheckModels {
-    return _preferences.get('duplicate_check_models', defaultValue: [
+    return _preferences.get(_duplicateCheckModelsPreference, defaultValue: [
       AnkiMapping.standardModelName,
     ]);
   }
 
   /// Set the list of model names that will be checked for duplicates.
   void setDuplicateCheckModels(List<String> value) async {
-    await _preferences.put('duplicate_check_models', value);
+    await _preferences.put(_duplicateCheckModelsPreference, value);
   }
 
   /// Get whether or not bookmarks have been populated.

@@ -34,6 +34,7 @@ class _ReaderTtuSourcePageState extends BaseSourcePageState<ReaderTtuSourcePage>
   /// The media source pertaining to this page.
   ReaderTtuSource get mediaSource => ReaderTtuSource.instance;
   bool _controllerInitialised = false;
+  bool _rendererGone = false;
   late InAppWebViewController _controller;
 
   DateTime? lastMessageTime;
@@ -90,7 +91,9 @@ class _ReaderTtuSourcePageState extends BaseSourcePageState<ReaderTtuSourcePage>
   @override
   void clearDictionaryResult() async {
     super.clearDictionaryResult();
-    unselectWebViewTextSelection(_controller);
+    if (_controllerInitialised) {
+      unselectWebViewTextSelection(_controller);
+    }
   }
 
   @override
@@ -164,7 +167,7 @@ class _ReaderTtuSourcePageState extends BaseSourcePageState<ReaderTtuSourcePage>
               alignment: Alignment.center,
               children: <Widget>[
                 buildBody(),
-                buildDictionary(),
+                if (!_rendererGone) buildDictionary(),
               ],
             ),
           ),
@@ -174,6 +177,23 @@ class _ReaderTtuSourcePageState extends BaseSourcePageState<ReaderTtuSourcePage>
   }
 
   Widget buildBody() {
+    if (_rendererGone) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'The ebook web view stopped. Reopen the reader to continue.',
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child: Text(t.dialog_exit),
+            ),
+          ],
+        ),
+      );
+    }
+
     AsyncValue<LocalAssetsServer> server =
         ref.watch(ttuServerProvider(appModel.targetLanguage));
 
@@ -290,15 +310,12 @@ class _ReaderTtuSourcePageState extends BaseSourcePageState<ReaderTtuSourcePage>
         );
       },
 
-      /// WKWebView never grants navigator.storage.persist(), so ッツ warns
-      /// that books and bookmarks may be evicted. The WebView's storage lives
-      /// in the app container and is not subject to browser eviction, so
-      /// report it as persisted. Bookmark on page turn by default, as iOS
-      /// can end the app without the reader being closed.
-      initialUserScripts: Platform.isIOS
-          ? UnmodifiableListView([
-              UserScript(
-                source: '''
+      initialUserScripts: UnmodifiableListView([
+        UserScript(
+          // Only WKWebView needs this workaround. On Android use the real
+          // Chromium persistence APIs and only default the bookmark setting.
+          source: Platform.isIOS
+              ? '''
 if (navigator.storage) {
   navigator.storage.persist = () => Promise.resolve(true);
   navigator.storage.persisted = () => Promise.resolve(true);
@@ -306,11 +323,19 @@ if (navigator.storage) {
 if (localStorage.getItem('autoBookmark') === null) {
   localStorage.setItem('autoBookmark', '1');
 }
+'''
+              : '''
+if (location.origin === 'http://localhost:${server.boundPort}' &&
+    localStorage.getItem('jidoujishoAutoBookmarkInitialized') === null) {
+  // Existing installations stored the previous default (off), so migrate
+  // once, then keep any subsequent preference the reader sets.
+  localStorage.setItem('autoBookmark', '1');
+  localStorage.setItem('jidoujishoAutoBookmarkInitialized', '1');
+}
 ''',
-                injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-              ),
-            ])
-          : null,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        ),
+      ]),
       initialSettings: InAppWebViewSettings(
         allowFileAccessFromFileURLs: true,
         allowUniversalAccessFromFileURLs: true,
@@ -344,6 +369,15 @@ if (localStorage.getItem('autoBookmark') === null) {
           },
         );
       },
+      onRenderProcessGone: Platform.isAndroid
+          ? (controller, detail) {
+              if (mounted) {
+                _controllerInitialised = false;
+                super.clearDictionaryResult();
+                setState(() => _rendererGone = true);
+              }
+            }
+          : null,
       onCreateWindow: (controller, createWindowRequest) async {
         showDialog(
           context: context,
@@ -377,6 +411,17 @@ if (localStorage.getItem('autoBookmark') === null) {
                   ),
                   windowId: createWindowRequest.windowId,
                   onDownloadStartRequest: onDownloadStartRequest,
+                  onRenderProcessGone: Platform.isAndroid
+                      ? (controller, detail) {
+                          if (!context.mounted) {
+                            return;
+                          }
+                          final route = ModalRoute.of(context);
+                          if (route != null && route.isActive) {
+                            Navigator.of(context).removeRoute(route);
+                          }
+                        }
+                      : null,
                   onCloseWindow: (controller) {
                     if (mounted) {
                       Navigator.pop(context);
@@ -395,6 +440,9 @@ if (localStorage.getItem('autoBookmark') === null) {
         );
       },
       onLoadStop: (controller, uri) async {
+        if (!mounted || !_controllerInitialised) {
+          return;
+        }
         if (mediaSource.adaptTtuTheme) {
           setDictionaryColors();
         }
@@ -403,6 +451,9 @@ if (localStorage.getItem('autoBookmark') === null) {
         Future.delayed(const Duration(seconds: 1), _focusNode.requestFocus);
       },
       onTitleChanged: (controller, title) async {
+        if (!mounted || !_controllerInitialised) {
+          return;
+        }
         await controller.evaluateJavascript(source: javascriptToExecute);
 
         if (mediaSource.adaptTtuTheme) {
@@ -435,6 +486,9 @@ if (localStorage.getItem('autoBookmark') === null) {
     required int whitespaceOffset,
     required bool isSpaceDelimited,
   }) async {
+    if (!_controllerInitialised) {
+      return;
+    }
     await _controller.setContextMenu(emptyContextMenu);
     await _controller.evaluateJavascript(
       source:
@@ -443,11 +497,20 @@ if (localStorage.getItem('autoBookmark') === null) {
     await _controller.setContextMenu(contextMenu);
   }
 
-  /// On Android the manager button opens the book manager; there is no back
-  /// button on iOS, so it returns to the app instead.
-  void onTtuExit() {
+  /// On Android keep the reader's Manager shortcut, but honor the manager's
+  /// Exit action. On iOS both return straight to the app.
+  Future<void> onTtuExit() async {
     if (Platform.isIOS) {
       exitSourcePage();
+      return;
+    }
+
+    final path = (await _controller.getUrl())?.path;
+    if (!mounted || !_controllerInitialised) {
+      return;
+    }
+    if (path == '/manage.html' || path == '/manage') {
+      await Navigator.of(context).maybePop();
       return;
     }
 
@@ -473,6 +536,10 @@ if (localStorage.getItem('autoBookmark') === null) {
     InAppWebViewController controller,
     ConsoleMessage message,
   ) async {
+    if (!mounted || !_controllerInitialised) {
+      return;
+    }
+
     /// ッツ's manager and exit buttons hand control back to the app. The tap
     /// that presses them also posts a lookup message, which would debounce
     /// the exit away.
@@ -805,7 +872,7 @@ function tapToSelect(e) {
 
   var result = document.caretRangeFromPoint(e.clientX, e.clientY);
 
-  if (e.target.classList.contains('book-content')) {
+  if (!result || e.target.classList.contains('book-content')) {
     console.log(JSON.stringify({
       "index": -1,
       "text": getSelectionText(),
@@ -944,6 +1011,9 @@ function getSelectionText() {
     var selection;
     if (window.getSelection) {
       selection = window.getSelection();
+      if (!selection || !selection.rangeCount) {
+        return '';
+      }
       nodesInRange = getRangeSelectedNodes(selection.getRangeAt(0));
       nodes = nodesInRange.filter((node) => node.nodeName == "#text" && node.parentElement.nodeName !== "RT" && node.parentElement.nodeName !== "RP" && node.parentElement.parentElement.nodeName !== "RT" && node.parentElement.parentElement.nodeName !== "RP");
       if (selection.anchorNode === selection.focusNode) {
@@ -983,12 +1053,24 @@ function getSelectionText() {
     }
     return txt;
 };
-var reader = document.getElementsByClassName('book-content');
-if (reader.length != 0) {
-  reader[0].addEventListener('click', tapToSelect, true);
+if (${Platform.isAndroid}) {
+  if (!window.jidoujishoTtuLookup) {
+    window.jidoujishoTtuLookup = true;
+    document.addEventListener('click', function (event) {
+      if (event.target instanceof Element && event.target.closest('.book-content')) {
+        tapToSelect(event);
+      }
+    }, true);
+  }
+} else {
+  var reader = document.getElementsByClassName('book-content');
+  if (reader.length != 0) {
+    reader[0].addEventListener('click', tapToSelect, true);
+  }
 }
+if (!${Platform.isAndroid} || !document.getElementById('jidoujishoTtuStyle')) {
 document.head.insertAdjacentHTML('beforebegin', `
-<style>
+<style id="jidoujishoTtuStyle">
 rt {
   -webkit-touch-callout:none; /* iOS Safari */
   -webkit-user-select:none;   /* Chrome/Safari/Opera */
@@ -1012,6 +1094,7 @@ rp {
 }
 </style>
 `);
+}
 
 
 function selectTextForTextLength(x, y, index, length, whitespaceOffset, isSpaceDelimited) {

@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
@@ -410,31 +411,6 @@ class AnkiPackageExporter {
     if (databaseFile.existsSync()) {
       databaseFile.deleteSync();
     }
-    await _writeCollection(
-      databasePath: databaseFile.path,
-      notes: notes,
-      noteType: noteType,
-      noteFields: noteFields,
-    );
-
-    Archive archive = Archive()
-      ..addFile(ArchiveFile.bytes(
-          'collection.anki2', databaseFile.readAsBytesSync()));
-    databaseFile.deleteSync();
-
-    /// Anki packages store media as numbered files plus a JSON map from
-    /// number to file name.
-    Map<String, String> mediaMap = {};
-    for (FileSystemEntity entity in _mediaDirectory.listSync()) {
-      if (entity is File) {
-        String number = '${mediaMap.length}';
-        archive.addFile(ArchiveFile.bytes(number, entity.readAsBytesSync()));
-        mediaMap[number] = path.basename(entity.path);
-      }
-    }
-    archive
-        .addFile(ArchiveFile.bytes('media', utf8.encode(jsonEncode(mediaMap))));
-
     String timestamp = DateTime.now()
         .toIso8601String()
         .split('.')
@@ -442,9 +418,51 @@ class AnkiPackageExporter {
         .replaceAll(RegExp('[-:]'), '');
     File packageFile =
         File(path.join(outputDirectory.path, 'jidoujisho-$timestamp.apkg'));
-    packageFile.writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+    try {
+      await _writeCollection(
+        databasePath: databaseFile.path,
+        notes: notes,
+        noteType: noteType,
+        noteFields: noteFields,
+      );
+      final mediaDirectory = _mediaDirectory;
+      await Isolate.run(
+        () => _writeArchive(packageFile, databaseFile, mediaDirectory),
+      );
+      return packageFile;
+    } finally {
+      if (await databaseFile.exists()) {
+        await databaseFile.delete();
+      }
+    }
+  }
 
-    return packageFile;
+  static void _writeArchive(File output, File database, Directory media) {
+    final zip = ZipFileEncoder();
+    zip.create(output.path, level: ZipFileEncoder.gzip);
+    try {
+      try {
+        zip.addFileSync(database, 'collection.anki2');
+        final mediaMap = <String, String>{};
+        for (final entity in media.listSync(followLinks: false)) {
+          if (entity is File) {
+            final number = '${mediaMap.length}';
+            // Screenshots and audio are already compressed. Copy them
+            // straight to the archive instead of buffering them in memory.
+            zip.addFileSync(entity, number, ZipFileEncoder.store);
+            mediaMap[number] = path.basename(entity.path);
+          }
+        }
+        zip.addArchiveFile(
+          ArchiveFile.bytes('media', utf8.encode(jsonEncode(mediaMap))),
+        );
+      } finally {
+        zip.closeSync();
+      }
+    } catch (_) {
+      output.deleteSync();
+      rethrow;
+    }
   }
 
   /// Clear the queue after its package was handed off, remembering first

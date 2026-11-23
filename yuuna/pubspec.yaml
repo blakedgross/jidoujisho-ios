@@ -9,8 +9,8 @@ environment:
 dependencies:
   archive: ^4.0.0
   async_zip: ^0.1.0
-  audio_service: ^0.18.9
-  audio_session: ^0.1.13
+  audio_service: ^0.18.19
+  audio_session: ^0.1.25
   beautiful_soup_dart: ^0.3.0
   blurrycontainer:
     git:
@@ -27,12 +27,13 @@ dependencies:
   crop_image: ^1.0.4
   crypto: ^3.0.3
   dart_mappable: ^4.0.0-dev.1
-  device_info_plus: ">=11.0.0 <14.0.0"
+  device_info_plus: ">=12.4.0 <14.0.0"
   dio: ^5.1.1
-  document_file_save_plus: ^2.0.0
+  document_file_save_plus:
+    path: packages/document_file_save_plus
   expandable: ^5.0.1
-  external_app_launcher: ^3.1.0
-  external_path: ^1.0.1
+  external_app_launcher: ^4.0.4
+  external_path: ^3.0.0
   favicon: ^1.1.1
   ffmpeg_kit_flutter_new: ^4.6.8
   file_picker: ">=10.0.0 <14.0.0"
@@ -54,7 +55,7 @@ dependencies:
       url: https://github.com/arianneorpilla/flutter_inappwebview
       ref: ffd182431017ec919ece3f80bf5e22a9286189af
   flutter_launcher_icons: ^0.14.4
-  flutter_logs: ^2.1.11 
+  flutter_logs: ^2.2.8
   flutter_native_splash: ^2.4.8
   flutter_riverpod: ^2.3.6
   flutter_secure_storage: ^9.2.4
@@ -71,7 +72,7 @@ dependencies:
   hive_flutter: ^1.1.0
   html: ^0.15.5
   http: ^1.0.0
-  image_picker: ^0.8.7
+  image_picker: ^1.2.4
   infinite_scroll_pagination: ^4.1.0
   intl: ^0.18.0
   isar: ^3.1.0+1
@@ -90,23 +91,18 @@ dependencies:
   multi_value_listenable_builder: ^0.0.2
   network_to_file_image: ^7.0.0
   nowplaying:
-    git: 
-      url: https://github.com/arianneorpilla/nowplaying
-      ref: 290ee1097d67cafc50f3aba1ba5bba01e758d877
+    path: packages/nowplaying
   package_info_plus: ">=8.0.0 <11.0.0"
   path: ^1.8.2
   path_provider: ^2.0.13
-  permission_handler: ^10.2.0
+  permission_handler: ^12.0.1
   progress_indicators: ^1.0.0
   quiver: ^3.2.1
   recase: ^4.1.0
   receive_intent:
-    git:
-      url: https://github.com/arianneorpilla/receive_intent
-      ref: 3854d07f8f4e9d5a78589639b18b5d454ddf54a0
+    path: packages/receive_intent
   remove_emoji: ^0.0.7
   reorderables: ^0.6.0
-  restart_app: ^1.1.2
   ruby_text:
     path: packages/ruby_text
   scrollable_positioned_list: ^0.3.5
@@ -125,8 +121,9 @@ dependencies:
       url: https://github.com/arianneorpilla/subtitle
       ref: 36562dcda59c67c170f6e0a10ad5f775eb3341e3
   transparent_image: ^2.0.1
-  uri_to_file: ^0.2.0
-  url_launcher: ^6.0.20
+  uri_to_file:
+    path: packages/uri_to_file
+  url_launcher: ^6.3.3
   ve_dart:
     git:
       url: https://github.com/arianneorpilla/ve_dart
@@ -140,7 +137,7 @@ dependencies:
       ref: caa3023386dbc10e69c99f49f491148094874671
   
 dependency_overrides:
-  archive: ^4.0.0 # Dart 3.5 removed the typed-list views archive 3 uses
+  archive: ^4.7.1 # Stream Anki exports; older dependencies still pin archive 3.
   collection: ^1.17.2
   ffi: ^2.1.3
   freezed_annotation: ^2.2.0 # Caused by spaces
@@ -148,6 +145,8 @@ dependency_overrides:
   html: 0.15.5+1 # flutter_html 3.0.0 calls a query_selector API later removed
   http: ^1.0.0
   logging: 1.1.1
+  mecab_dart:
+    path: packages/mecab_dart # Keep ve_dart on the same Flutter v2 embedding port.
   mime: ^2.0.0 # local_assets_server pins ^1.0; only uses lookupMimeType
   path: ^1.9.1 # subtitle pins <1.9
   record_mp3_plus: ^1.2.0

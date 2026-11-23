@@ -1210,7 +1210,7 @@ class _PlayerSourcePageState extends BaseSourcePageState<PlayerSourcePage>
             child: Row(
               children: [
                 const Space.small(),
-                if (Platform.isIOS) buildExitButton(),
+                if (_showToolbarExit) buildExitButton(),
                 buildPlayButton(),
                 buildDurationAndPosition(),
                 buildSlider(),
@@ -1226,8 +1226,12 @@ class _PlayerSourcePageState extends BaseSourcePageState<PlayerSourcePage>
     );
   }
 
-  /// iOS has no back button; this asks to leave the player, like Android's
-  /// back button does.
+  // Compact Android toolbars need room for the existing controls and slider.
+  bool get _showToolbarExit =>
+      Platform.isIOS ||
+      (Platform.isAndroid && MediaQuery.sizeOf(context).width >= 440);
+
+  /// Asks to leave through the same path as system Back.
   Widget buildExitButton() {
     return Material(
       color: Colors.transparent,
@@ -2058,6 +2062,12 @@ class _PlayerSourcePageState extends BaseSourcePageState<PlayerSourcePage>
   /// This lists the options available when the bottom-right option is tapped.
   List<JidoujishoBottomSheetOption> getOptions() {
     List<JidoujishoBottomSheetOption> options = [
+      if (Platform.isAndroid && !_showToolbarExit)
+        JidoujishoBottomSheetOption(
+          label: t.exit_media_title,
+          icon: Icons.arrow_back,
+          action: () => Navigator.of(context).maybePop(),
+        ),
       JidoujishoBottomSheetOption(
         label: t.player_option_change_mode,
         icon: Icons.play_circle_outline,

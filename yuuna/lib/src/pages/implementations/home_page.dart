@@ -78,7 +78,7 @@ class _HomePageState extends BasePageState<HomePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (AppLifecycleState.resumed == state) {
+    if (state == AppLifecycleState.resumed && !appModel.usesLowMemoryImageBudget) {
       /// Keep the search database ready.
       debugPrint('Lifecycle Resumed');
       appModel.searchDictionary(
@@ -315,6 +315,8 @@ class _HomePageState extends BasePageState<HomePage>
   }
 
   List<PopupMenuItem<VoidCallback>> getMenuItems() {
+    final isAndroid = appModel.androidDeviceInfo != null;
+    final usesPackage = appModel.usesAnkiPackageExport;
     return [
       buildPopupItem(
         label:
@@ -345,14 +347,21 @@ class _HomePageState extends BasePageState<HomePage>
         icon: Icons.translate,
         action: appModel.showLanguageMenu,
       ),
-      buildPopupItem(
-        label: t.options_profiles,
-        icon: Icons.switch_account,
-        action: appModel.showProfilesMenu,
-      ),
-      if (appModel.usesAnkiPackageExport)
+      if (isAndroid)
         buildPopupItem(
-          label: t.options_export_anki_package,
+          label: 'Anki destination',
+          icon: Icons.swap_horiz,
+          action: appModel.showAnkiDestinationMenu,
+        ),
+      if (!isAndroid || !usesPackage)
+        buildPopupItem(
+          label: t.options_profiles,
+          icon: Icons.switch_account,
+          action: appModel.showProfilesMenu,
+        ),
+      if (isAndroid || usesPackage)
+        buildPopupItem(
+          label: isAndroid ? 'Share Anki package' : t.options_export_anki_package,
           icon: Icons.ios_share,
           action: appModel.exportAnkiPackage,
         ),

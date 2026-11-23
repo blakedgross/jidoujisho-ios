@@ -192,6 +192,23 @@ This fork runs on iOS 15 and later and is built with Flutter 3.47 and Xcode 27.
 * 🔧 The bundled ッツ Ebook Reader is rebuilt from upstream commit `8d7115f` with jidoujisho's changes. Run `yuuna/tool/ttu-ebook-reader/build.sh` to regenerate `yuuna/assets/ttu-ebook-reader`.
 * 🛠️ Build: `cd yuuna && flutter build ios`. Open `ios/Runner.xcworkspace` in Xcode to sign and run on a device.
 
+### Android and BOOX Leaf2
+
+Android supports the same reader lookups and sentence assistance, native Mokuro zoom, saved reading positions, and live system appearance. For local Mokuro volumes, **Pick File → Import Directory** copies the HTML and images from Android Files; **Browse** opens locally accessible volumes in place.
+
+Direct **AnkiDroid** export remains the default. To export to desktop Anki instead, choose **Show Menu → Anki destination → Anki package (.apkg)**, queue cards, then choose **Share Anki package**. Japanese packages use the same Migaku note type as iOS.
+
+On Android devices with 2 GiB of RAM or less, jidoujisho limits the decoded image cache, downsizes media thumbnails, and skips background dictionary warm-up. The readers can be reopened from the saved position after Android terminates their WebView renderer.
+
+Build with Flutter 3.47.9, a full JDK 21, and Android SDK 36:
+
+```sh
+cd yuuna
+flutter build apk --split-per-abi --target-platform=android-arm,android-arm64
+```
+
+The APKs are in `build/app/outputs/flutter-apk/`. Use `app-arm64-v8a-release.apk` on 64-bit ARM Android; use `app-armeabi-v7a-release.apk` on 32-bit ARM Android. Local builds use your debug signing key and can only update an installation signed with that same key.
+
 ### 🙌 User Tips
 
 * 🇯🇵 Can't find Japanese subtitles for your media? Try finding what you need at <b><a href="https://kitsunekko.net">kitsunekko</a></b> or <b><a href="https://github.com/orgs/Nekomoekissaten-SUB/projects/1">Nekomoekisatten</a></b>

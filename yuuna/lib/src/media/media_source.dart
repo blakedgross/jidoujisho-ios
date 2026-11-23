@@ -268,6 +268,13 @@ abstract class MediaSource {
     String? fallbackUrl,
     bool noOverride = false,
   }) {
+    ImageProvider<Object> thumbnail(ImageProvider<Object> image) {
+      return appModel.usesLowMemoryImageBudget
+          ? ResizeImage(image,
+              width: 512, height: 512, policy: ResizeImagePolicy.fit)
+          : image;
+    }
+
     ImageProvider<Object>? overrideThumbnail =
         getOverrideThumbnailFromMediaItem(
       appModel: appModel,
@@ -275,17 +282,18 @@ abstract class MediaSource {
     );
 
     if (!noOverride && overrideThumbnail != null) {
-      return overrideThumbnail;
+      return thumbnail(overrideThumbnail);
     }
 
     if (item.imageUrl != null) {
       if (item.imageUrl!.startsWith('file://')) {
-        return FileImage(File(item.imageUrl!.replaceFirst('file://', '')));
+        return thumbnail(
+            FileImage(File(item.imageUrl!.replaceFirst('file://', ''))));
       } else {
-        return CachedNetworkImageProvider(
+        return thumbnail(CachedNetworkImageProvider(
           fallbackUrl ?? item.imageUrl!,
           cacheKey: item.uniqueKey,
-        );
+        ));
       }
     }
 
@@ -297,7 +305,7 @@ abstract class MediaSource {
     if (data != null) {
       /// A cached version of [MemoryImage] so that the image does not reload
       /// on every revisit
-      return CacheImageProvider(item.uniqueKey, data.contentAsBytes());
+      return thumbnail(CacheImageProvider(item.uniqueKey, data.contentAsBytes()));
     } else {
       return MemoryImage(kTransparentImage);
     }

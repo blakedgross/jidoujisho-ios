@@ -37,6 +37,7 @@ class _MokuroCatalogBrowsePageState
   late final ValueNotifier<bool> _isMokuroPageFoundNotifier;
 
   bool _controllerInitialised = false;
+  bool _rendererGone = false;
 
   late InAppWebViewController _controller;
   MediaItem? _mediaItem;
@@ -322,11 +323,36 @@ class _MokuroCatalogBrowsePageState
   bool _firstLoadFlag = false;
 
   Widget buildBody() {
+    if (_rendererGone) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'The Mokuro web view stopped. Reopen the volume to continue.',
+            ),
+            TextButton(
+              onPressed: () {
+                if (_mediaItem == null) {
+                  Navigator.pop(context);
+                } else {
+                  Navigator.of(context).maybePop();
+                }
+              },
+              child: Text(t.dialog_exit),
+            ),
+          ],
+        ),
+      );
+    }
+
     return InAppWebView(
       initialSettings: InAppWebViewSettings(
         verticalScrollBarEnabled: false,
         horizontalScrollBarEnabled: false,
-        initialScale: MediaQuery.of(context).size.width ~/ 1.5,
+        initialScale: Platform.isAndroid && widget.catalog == null
+            ? 0
+            : MediaQuery.of(context).size.width ~/ 1.5,
         /// See [nativeZoomJs].
         maximumZoomScale: 8,
       ),
@@ -337,11 +363,38 @@ class _MokuroCatalogBrowsePageState
       onWebViewCreated: (controller) {
         _controller = controller;
         _controllerInitialised = true;
+        if (Platform.isAndroid) {
+          controller.addJavaScriptHandler(
+            handlerName: 'resetMokuroZoom',
+            callback: (arguments) async {
+              final scale = arguments.isEmpty ? null : arguments.first;
+              if (_controllerInitialised &&
+                  scale is num &&
+                  scale > 1.01 &&
+                  scale <= 8.01) {
+                await controller.zoomBy(zoomFactor: 1 / scale);
+              }
+            },
+          );
+        }
       },
+      onRenderProcessGone: Platform.isAndroid
+          ? (controller, detail) {
+              if (mounted) {
+                _controllerInitialised = false;
+                _backAvailableNotifier.value = false;
+                super.clearDictionaryResult();
+                setState(() => _rendererGone = true);
+              }
+            }
+          : null,
       onLoadStop: (controller, uri) async {
         String title = await controller.getTitle() ?? '';
         String url = (await controller.getUrl()).toString();
         bool canGoBack = await controller.canGoBack();
+        if (!mounted || !_controllerInitialised) {
+          return;
+        }
 
         _titleNotifier.value = title;
         _urlNotifier.value = url;
@@ -369,24 +422,32 @@ class _MokuroCatalogBrowsePageState
           if (!_firstLoadFlag) {
             _firstLoadFlag = true;
 
+            if (Platform.isAndroid && widget.catalog != null) {
+              // Catalogs keep their initial scale until a volume opens.
+              // Let the volume's viewport determine the native scale.
+              final settings = await controller.getSettings();
+              if (settings != null) {
+                settings.initialScale = 0;
+                await controller.setSettings(settings: settings);
+              }
+            }
+
             if (mediaSource.useDarkTheme) {
               await injectDarkTheme();
             }
             await controller.evaluateJavascript(source: javascriptToExecute);
-            if (Platform.isIOS) {
-              await controller.evaluateJavascript(source: exitButtonJs);
-            }
+            await controller.evaluateJavascript(source: exitButtonJs);
 
             await restorePosition();
 
             await updateSpread();
 
-            if (Platform.isIOS) {
-              await controller.evaluateJavascript(source: nativeZoomJs);
-            }
+            await controller.evaluateJavascript(source: nativeZoomJs);
 
             Future.delayed(const Duration(milliseconds: 300), () {
-              controller.evaluateJavascript(source: 'zoomFitToScreen();');
+              if (_controllerInitialised && mounted) {
+                controller.evaluateJavascript(source: 'zoomFitToScreen();');
+              }
             });
           }
 
@@ -396,16 +457,13 @@ class _MokuroCatalogBrowsePageState
     );
   }
 
-  /// On iOS, pinch zoom is handed from Mokuro's JavaScript pan-zoom library
-  /// to WebKit. The library moves the page from touch events and repaints it
-  /// in the web content process, at most 60 times a second; WebKit zooms
-  /// and pans on its compositor, at the display's full 120 Hz, as in
-  /// Safari. The library still fits pages to the screen.
+  /// Let the WebView compositor handle pinch and pan rather than repainting
+  /// the page on JavaScript touch events. Mokuro still fits pages to screen.
   ///
   /// Double-tap zoom stays off so taps on text look up at once. Turning the
   /// page zooms back out. The menu stays fixed on screen while zoomed.
-  static const String nativeZoomJs = '''
-(function () {
+  String get nativeZoomJs => '''
+(function (android) {
   if (window.jidoujishoNativeZoom) {
     return;
   }
@@ -436,7 +494,7 @@ class _MokuroCatalogBrowsePageState
     return windowSize(window.visualViewport ? visualViewport.height : innerHeight) - getOffsetTop() - getOffsetBottom();
   };
 
-  // WebKit zooms fixed elements with the page. The menu and the corner that
+  // WebViews zoom fixed elements with the page. The menu and the corner that
   // shows it again are moved into a layer that undoes the zoom and follows
   // the zoomed-in part, so they keep their place and size on screen. A
   // transformed layer contains its fixed children, so they stay laid out
@@ -458,9 +516,17 @@ class _MokuroCatalogBrowsePageState
         ? 'translate(' + zoom.offsetLeft + 'px, ' + zoom.offsetTop + 'px) scale(' + (1 / zoom.scale) + ')'
         : '';
   }
+  var resetting = false;
   if (window.visualViewport) {
-    visualViewport.addEventListener('resize', pin);
+    visualViewport.addEventListener('resize', function () {
+      pin();
+      if (resetting && visualViewport.scale <= 1.01) {
+        resetting = false;
+        refit();
+      }
+    });
     visualViewport.addEventListener('scroll', pin);
+    pin();
   }
 
   // Zooming back out, by turning the page or by the window resizing while
@@ -478,7 +544,27 @@ class _MokuroCatalogBrowsePageState
 
   var turnPage = updatePage;
   updatePage = function (index) {
+    var oldPage = state.page_idx;
+    var oldSecondPage = state.page2_idx;
     turnPage(index);
+    if (android) {
+      if (oldPage === state.page_idx && oldSecondPage === state.page2_idx) {
+        return;
+      }
+      saveHandler();
+      if (!resetting && window.visualViewport && visualViewport.scale > 1.01) {
+        resetting = true;
+        var finish = function () {
+          if (resetting) {
+            resetting = false;
+            refit();
+          }
+        };
+        window.flutter_inappwebview.callHandler('resetMokuroZoom', visualViewport.scale)
+            .then(function () { setTimeout(finish, 150); }, finish);
+      }
+      return;
+    }
     if (window.visualViewport && visualViewport.scale > 1.01) {
       viewport.content = zoomable.replace('maximum-scale=8', 'maximum-scale=1');
       setTimeout(function () {
@@ -491,7 +577,7 @@ class _MokuroCatalogBrowsePageState
   window.addEventListener('resize', function () {
     setTimeout(refit, 500);
   });
-})();
+})(${Platform.isAndroid});
 ''';
 
   /// Text of the speech bubble of the last lookup.
@@ -569,7 +655,9 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
   @override
   void clearDictionaryResult() async {
     super.clearDictionaryResult();
-    unselectWebViewTextSelection(_controller);
+    if (_controllerInitialised) {
+      unselectWebViewTextSelection(_controller);
+    }
   }
 
   @override
@@ -586,7 +674,7 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
     /// or two pages once the volume has loaded.
     (bool, double) spread =
         (ReaderSpread.of(context), ReaderSpread.foldGutterOf(context));
-    if (_firstLoadFlag && spread != _appliedSpread) {
+    if (_controllerInitialised && _firstLoadFlag && spread != _appliedSpread) {
       WidgetsBinding.instance.addPostFrameCallback((_) => updateSpread());
     }
 
@@ -646,10 +734,11 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
               alignment: Alignment.center,
               children: <Widget>[
                 buildBody(),
-                Padding(
-                  padding: Spacing.of(context).insets.onlyTop.extraBig * 1.5,
-                  child: buildDictionary(),
-                ),
+                if (!_rendererGone)
+                  Padding(
+                    padding: Spacing.of(context).insets.onlyTop.extraBig * 1.5,
+                    child: buildDictionary(),
+                  ),
               ],
             ),
           ),
@@ -664,13 +753,16 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
   }
 
   Future<void> selectTextOnwards({
-    required int cursorX,
-    required int cursorY,
+    required num cursorX,
+    required num cursorY,
     required int offsetIndex,
     required int length,
     required int whitespaceOffset,
     required bool isSpaceDelimited,
   }) async {
+    if (!_controllerInitialised) {
+      return;
+    }
     await _controller.setContextMenu(emptyContextMenu);
     await _controller.evaluateJavascript(
       source:
@@ -680,6 +772,9 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
   }
 
   Future<void> saveMediaItem() async {
+    if (!_controllerInitialised || _mediaItem == null) {
+      return;
+    }
     try {
       String dataJson = await _controller.evaluateJavascript(
           source: 'localStorage.getItem(storageKey);');
@@ -704,10 +799,23 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
     InAppWebViewController controller,
     ConsoleMessage message,
   ) async {
+    if (!mounted || !_controllerInitialised) {
+      return;
+    }
+
     /// The tap that presses the exit button also posts a lookup message,
     /// which would debounce the exit away.
     if (message.message == exitMessage) {
-      exitSourcePage();
+      if (Platform.isAndroid) {
+        Navigator.of(context).maybePop();
+      } else {
+        exitSourcePage();
+      }
+      return;
+    }
+    if (Platform.isAndroid &&
+        message.message == '{"jidoujisho-message-type":"save"}') {
+      saveMediaItem();
       return;
     }
 
@@ -740,8 +848,10 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
 
         int index = messageJson['index'];
         String text = messageJson['text'];
-        int x = messageJson['x'];
-        int y = messageJson['y'];
+        num x = messageJson['x'];
+        num y = messageJson['y'];
+        num popupX = messageJson['popupX'] ?? x;
+        num popupY = messageJson['popupY'] ?? y;
         String? imageUrl = messageJson['imageUrl'];
         String nextLine = messageJson['nextLine'];
         int rawIndex = messageJson['rawIndex'];
@@ -749,13 +859,13 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
 
         late JidoujishoPopupPosition position;
         if (MediaQuery.of(context).orientation == Orientation.portrait) {
-          if (y < MediaQuery.of(context).size.height * 0.6) {
+          if (popupY < MediaQuery.of(context).size.height * 0.6) {
             position = JidoujishoPopupPosition.bottomHalf;
           } else {
             position = JidoujishoPopupPosition.topHalf;
           }
         } else {
-          if (x < MediaQuery.of(context).size.width / 2) {
+          if (popupX < MediaQuery.of(context).size.width / 2) {
             position = JidoujishoPopupPosition.rightHalf;
           } else {
             position = JidoujishoPopupPosition.leftHalf;
@@ -878,19 +988,22 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
   /// Posted by the exit button injected by [exitButtonJs].
   static const String exitMessage = '{"jidoujisho-message-type":"exit"}';
 
-  /// iOS has no back button, so Mokuro's menu gets one that leaves the reader.
+  /// Adds an explicit exit to the reader menu.
   static const String exitButtonJs = '''
 if (!document.getElementById('jidoujishoExit')) {
   const exitButton = document.createElement('button');
   exitButton.id = 'jidoujishoExit';
   exitButton.className = 'menuButton';
   exitButton.innerHTML = '<svg width="21px" height="21px" viewBox="0 0 21 21"><path d="M13 4 L6.5 10.5 L13 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  exitButton.setAttribute('aria-label', 'Exit');
   exitButton.addEventListener('click', (event) => {
     event.stopPropagation();
     console.log(JSON.stringify({ 'jidoujisho-message-type': 'exit' }));
   });
   const topMenu = document.getElementById('topMenu');
-  topMenu.insertBefore(exitButton, topMenu.firstChild);
+  if (topMenu) {
+    topMenu.insertBefore(exitButton, topMenu.firstChild);
+  }
 }
 ''';
 
@@ -916,6 +1029,9 @@ backgroundStyle.substring(5, backgroundStyle.length - 2);
   /// one page otherwise. While a fold runs down the middle, the gap between
   /// the pages is widened to its width so no artwork falls into the crease.
   Future<void> updateSpread() async {
+    if (!mounted || !_controllerInitialised) {
+      return;
+    }
     bool spread = ReaderSpread.of(context);
     double gutter = ReaderSpread.foldGutterOf(context);
     _appliedSpread = (spread, gutter);
@@ -996,6 +1112,9 @@ function tapToSelect(e) {
 
   var lineNumber = 0;
   var lastTextBox = e.target.closest('.textBox');
+  if (lastTextBox == null) {
+    return;
+  }
   for (var i = 0; i < lastTextBox.children.length; i++) {
     if (lastTextBox.children[i] === e.target) {
       lineNumber = i;
@@ -1008,7 +1127,7 @@ function tapToSelect(e) {
   var sentence = "";
   var result = document.caretRangeFromPoint(e.clientX, e.clientY);
   
-  if (lastTextBox != null) {
+  if (result != null) {
     sentence = lastTextBox.textContent;
   } else {
     console.log(JSON.stringify({
@@ -1126,12 +1245,17 @@ function tapToSelect(e) {
   
   var character = text[index];
   if (character) {
+    // DOM selection uses CSS viewport coordinates; the Flutter popup uses
+    // unzoomed screen points in the WebView.
+    var zoom = ${Platform.isAndroid} && window.jidoujishoNativeZoom && window.visualViewport;
     console.log(JSON.stringify({
       "index": index,
       "text": text,
       "jidoujisho-message-type": "lookup",
       "x": e.clientX,
       "y": e.clientY,
+      "popupX": zoom ? (e.clientX - zoom.offsetLeft) * zoom.scale : e.clientX,
+      "popupY": zoom ? (e.clientY - zoom.offsetTop) * zoom.scale : e.clientY,
       "sentence": sentence,
       "imageUrl": imageUrl,
       "nextLine": nextLine,
@@ -1181,6 +1305,9 @@ function getSelectionText() {
     var selection;
     if (window.getSelection) {
       selection = window.getSelection();
+      if (!selection || !selection.rangeCount) {
+        return '';
+      }
       nodesInRange = getRangeSelectedNodes(selection.getRangeAt(0));
       nodes = nodesInRange.filter((node) => node.nodeName == "#text" && node.parentElement.nodeName !== "RT" && node.parentElement.nodeName !== "RP" && node.parentElement.parentElement.nodeName !== "RT" && node.parentElement.parentElement.nodeName !== "RP");
       if (selection.anchorNode === selection.focusNode) {

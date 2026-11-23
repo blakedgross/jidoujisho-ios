@@ -1,0 +1,131 @@
+// Keep the pinned forks' Dart and iOS sources, ruby-aware reader selection,
+// and VLC audio output behavior. Only modernize Android's embedding layer.
+@CacheableTask
+abstract class PatchPinnedPluginEmbedding extends DefaultTask {
+    @Input
+    abstract Property<String> getPluginName()
+
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getSourceDirectory()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @javax.inject.Inject
+    abstract FileSystemOperations getFileSystemOperations()
+
+    @TaskAction
+    void patchSources() {
+        fileSystemOperations.sync {
+            from(sourceDirectory)
+            into(outputDirectory)
+        }
+        if (pluginName.get() == 'flutter_inappwebview') {
+            patchWebView()
+        } else {
+            patchVlc()
+        }
+    }
+
+    private void patchWebView() {
+        String base = 'com/pichillilorenzo/flutter_inappwebview/'
+        File plugin = outputDirectory.file(base + 'InAppWebViewFlutterPlugin.java').get().asFile
+        String java = plugin.getText('UTF-8').normalize()
+        java = replaceExact(plugin, java, 'import io.flutter.plugin.common.PluginRegistry;\n', '')
+        java = replaceExact(plugin, java, 'import io.flutter.view.FlutterView;\n', '')
+        java = replaceExact(plugin, java, '  public PluginRegistry.Registrar registrar;\n', '')
+        java = replaceExact(plugin, java, '  @SuppressWarnings("deprecation")\n  public FlutterView flutterView;\n', '')
+        java = replaceExact(plugin, java, '''  @SuppressWarnings("deprecation")
+  public static void registerWith(PluginRegistry.Registrar registrar) {
+    final InAppWebViewFlutterPlugin instance = new InAppWebViewFlutterPlugin();
+    instance.registrar = registrar;
+    instance.onAttachedToEngine(
+            registrar.context(), registrar.messenger(), registrar.activity(), registrar.platformViewRegistry(), registrar.view());
+  }
+
+''', '')
+        java = replaceExact(plugin, java, '''    onAttachedToEngine(
+            binding.getApplicationContext(), binding.getBinaryMessenger(), this.activity, binding.getPlatformViewRegistry(), null);
+  }
+
+  @SuppressWarnings("deprecation")
+  private void onAttachedToEngine(Context applicationContext, BinaryMessenger messenger, Activity activity, PlatformViewRegistry platformViewRegistry, FlutterView flutterView) {
+    this.applicationContext = applicationContext;
+    this.activity = activity;
+    this.messenger = messenger;
+    this.flutterView = flutterView;''', '''    this.applicationContext = binding.getApplicationContext();
+    this.messenger = binding.getBinaryMessenger();
+    PlatformViewRegistry platformViewRegistry = binding.getPlatformViewRegistry();''')
+        plugin.setText(java, 'UTF-8')
+
+        patchFile(base + 'Util.java', '''(plugin.registrar != null) ? plugin.registrar.lookupKeyForAsset(assetFilePath) : plugin.flutterAssets.getAssetFilePathByName(assetFilePath)''', 'plugin.flutterAssets.getAssetFilePathByName(assetFilePath)', 2)
+        patchFile(base + 'webview/in_app_webview/InAppWebViewChromeClient.java', '''    if (plugin.registrar != null)
+      plugin.registrar.addActivityResultListener(this);
+    else if (plugin.activityPluginBinding != null)''', '    if (plugin.activityPluginBinding != null)')
+        // With embedding v2, onFlutterViewAttached sets the container view when needed.
+        patchFile(base + 'webview/in_app_webview/FlutterWebView.java', 'customSettings.useHybridComposition ? null : plugin.flutterView, userScripts', 'null, userScripts')
+    }
+
+    private void patchVlc() {
+        patchFile('software/solid/fluttervlcplayer/FlutterVlcPlayerPlugin.java', '''    @SuppressWarnings("deprecation")
+    public static void registerWith(io.flutter.plugin.common.PluginRegistry.Registrar registrar) {
+        if (flutterVlcPlayerFactory == null) {
+            flutterVlcPlayerFactory =
+                    new FlutterVlcPlayerFactory(
+                            registrar.messenger(),
+                            registrar.textures(),
+                            registrar::lookupKeyForAsset,
+                            registrar::lookupKeyForAsset
+                    );
+            registrar
+                    .platformViewRegistry()
+                    .registerViewFactory(
+                            VIEW_TYPE,
+                            flutterVlcPlayerFactory
+                    );
+        }
+        registrar.addViewDestroyListener(view -> {
+            stopListening();
+            return false;
+        });
+        //
+        startListening();
+    }
+
+''', '')
+    }
+
+    private void patchFile(String path, String before, String after, int expectedCount = 1) {
+        File file = outputDirectory.file(path).get().asFile
+        file.setText(replaceExact(file, file.getText('UTF-8').normalize(), before, after, expectedCount), 'UTF-8')
+    }
+
+    private static String replaceExact(File file, String source, String before, String after, int expectedCount = 1) {
+        int actualCount = source.count(before)
+        if (actualCount != expectedCount) {
+            throw new GradleException("Cannot patch ${file.name}: expected ${expectedCount} matches, found ${actualCount} for:\n${before}")
+        }
+        return source.replace(before, after)
+    }
+}
+
+subprojects { pluginProject ->
+    if (!(pluginProject.name in ['flutter_inappwebview', 'flutter_vlc_player'])) {
+        return
+    }
+    pluginProject.pluginManager.withPlugin('com.android.library') {
+        def patchedSources = pluginProject.tasks.register('patchFlutterEmbedding', PatchPinnedPluginEmbedding) {
+            pluginName.set(pluginProject.name)
+            sourceDirectory.set(pluginProject.layout.projectDirectory.dir('src/main/java'))
+            outputDirectory.set(pluginProject.layout.buildDirectory.dir('generated/patchedFlutterEmbedding'))
+        }
+        def androidComponents = pluginProject.extensions.getByName('androidComponents')
+        androidComponents.finalizeDsl { android ->
+            android.sourceSets.getByName('main').java.setSrcDirs([])
+        }
+        androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+            variant.sources.java.addGeneratedSourceDirectory(patchedSources) { it.outputDirectory }
+        }
+    }
+}
