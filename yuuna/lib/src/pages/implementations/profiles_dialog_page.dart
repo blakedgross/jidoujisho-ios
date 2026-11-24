@@ -1,4 +1,3 @@
-import 'package:change_notifier_builder/change_notifier_builder.dart';
 import 'package:flutter/material.dart';
 import 'package:reorderables/reorderables.dart';
 import 'package:spaces/spaces.dart';
@@ -6,30 +5,17 @@ import 'package:yuuna/creator.dart';
 import 'package:yuuna/models.dart';
 import 'package:yuuna/pages.dart';
 import 'package:yuuna/utils.dart';
-import 'package:collection/collection.dart';
 
 /// The content of the dialog used for managing profiles.
 class ProfilesDialogPage extends BasePage {
   /// Create an instance of this page.
-  const ProfilesDialogPage({
-    required this.models,
-    required this.initialModel,
-    super.key,
-  });
-
-  /// A list of usable models obtained from Anki prior to calling this dialog
-  /// page.
-  final List<String> models;
-
-  /// The last model selected prior to calling this dialog page.
-  final String initialModel;
+  const ProfilesDialogPage({super.key});
 
   @override
   BasePageState createState() => _ProfilesDialogPageState();
 }
 
-class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
-    with ChangeNotifier {
+class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage> {
   final ScrollController _scrollController = ScrollController();
   int? _selectedOrder;
 
@@ -74,14 +60,12 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
     return TextButton(
       child: Text(t.dialog_create),
       onPressed: () async {
-        String model = appModel.lastSelectedModel ?? widget.initialModel;
-        List<String> modelFields = await appModel.getFieldList(model);
-        List<String?> exportFieldKeys =
-            List.generate(modelFields.length, (index) => null);
+        final exportFieldKeys =
+            List<String?>.filled(AnkiPackageExporter.standardFields.length, null);
 
         AnkiMapping newMapping = AnkiMapping(
           label: '',
-          model: model,
+          model: AnkiMapping.standardModelName,
           exportFieldKeys: exportFieldKeys,
           creatorFieldKeys: AnkiMapping.defaultCreatorFieldKeys,
           creatorCollapsedFieldKeys:
@@ -109,13 +93,6 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
     );
   }
 
-  void updateSelectedOrder(int? newIndex) {
-    if (newIndex != null) {
-      _selectedOrder = newIndex;
-      setState(() {});
-    }
-  }
-
   Widget buildContent() {
     ScrollController contentController = ScrollController();
     return SizedBox(
@@ -136,8 +113,6 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
                 Flexible(
                   child: buildMappingList(),
                 ),
-                const JidoujishoDivider(),
-                buildImportDropdown(),
               ],
             ),
           ),
@@ -183,14 +158,8 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
           cloneMappings.remove(item);
           cloneMappings.insert(newIndex, item);
 
-          cloneMappings.forEachIndexed((index, mapping) {
-            mapping.order = index;
-          });
-
-          appModel.setLastSelectedMapping(item);
-          updateSelectedOrder(newIndex);
-
           appModel.updateMappingsOrder(cloneMappings);
+          appModel.setLastSelectedMapping(item);
           setState(() {});
 
           await appModel.validateSelectedMapping(
@@ -391,38 +360,6 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
     showDialog(
       context: context,
       builder: (context) => alertDialog,
-    );
-  }
-
-  final _modelNotifier = ChangeNotifier();
-
-  Widget buildImportDropdown() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: Spacing.of(context).insets.onlyLeft.small,
-          child: Text(
-            t.model_to_map,
-            style: TextStyle(
-              fontSize: 10,
-              color: theme.unselectedWidgetColor,
-            ),
-          ),
-        ),
-        ChangeNotifierBuilder(
-          notifier: _modelNotifier,
-          builder: (_, __, ___) => JidoujishoDropdown<String>(
-            options: widget.models,
-            initialOption: widget.initialModel,
-            generateLabel: (modelName) => modelName,
-            onChanged: (modelName) {
-              appModel.setLastSelectedModelName(modelName!);
-              _modelNotifier.notifyListeners();
-            },
-          ),
-        ),
-      ],
     );
   }
 
@@ -629,7 +566,7 @@ class _ProfilesDialogPageState extends BasePageState<ProfilesDialogPage>
         TextEditingController(text: mapping.label);
     final mediaQuery = MediaQuery.of(context);
     final spacing = Spacing.of(context);
-    List<String> modelFields = await appModel.getFieldList(mapping.model);
+    const modelFields = AnkiPackageExporter.standardFields;
 
     Widget alertDialog = AlertDialog(
       contentPadding: mediaQuery.orientation == Orientation.portrait

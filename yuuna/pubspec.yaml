@@ -32,7 +32,6 @@ dependencies:
   document_file_save_plus:
     path: packages/document_file_save_plus
   expandable: ^5.0.1
-  external_app_launcher: ^4.0.4
   external_path: ^3.0.0
   favicon: ^1.1.1
   ffmpeg_kit_flutter_new: ^4.6.8

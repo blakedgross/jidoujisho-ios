@@ -1,9 +1,9 @@
 /// Generated file. Do not edit.
 ///
 /// Locales: 1
-/// Strings: 413
+/// Strings: 403
 ///
-/// Built on 2026-11-15 at 17:26 UTC
+/// Built on 2026-11-24 at 11:13 UTC
 
 // coverage:ignore-file
 // ignore_for_file: type=lint
@@ -203,7 +203,6 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get dialog_stop => 'STOP';
 	String get dialog_done => 'DONE';
 	String get reset => 'Reset';
-	String get dialog_launch_ankidroid => 'LAUNCH ANKIDROID';
 	String get media_item_delete_confirmation => 'This will clear this item from history. Are you sure you want to do this?';
 	String get dictionaries_delete_confirmation => 'Deleting a dictionary will also clear all dictionary results from history. Are you sure you want to do this?';
 	String get mappings_delete_confirmation => 'This profile will be deleted. Are you sure you want to do this?';
@@ -259,25 +258,18 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get same_name_dictionary_found => 'Dictionary with same name found.';
 	String import_file_extension_invalid({required Object extensions}) => 'This format expects files with the following extensions: ${extensions}';
 	String get field_label_empty => 'Empty';
-	String get model_to_map => 'Card type to use for new profile';
 	String get mapping_name => 'Profile name';
 	String get mapping_name_hint => 'Name to assign to profile';
 	String get error_profile_name => 'Invalid profile name';
 	String get error_profile_name_content => 'A profile with this name already exists or is not valid and cannot be saved.';
 	String get error_standard_profile_name => 'Invalid profile name';
 	String get error_standard_profile_name_content => 'Cannot rename the standard profile.';
-	String get error_ankidroid_api => 'AnkiDroid error';
-	String get error_ankidroid_api_content => 'There was an issue communicating with AnkiDroid.\n\nEnsure that the AnkiDroid background service is active and all relevant app permissions are granted in order to continue.';
-	String get info_standard_model => 'Standard card type added';
-	String get info_standard_model_content => '『jidoujisho Kinomoto』 has been added to AnkiDroid as a new card type.\n\nSetups making use of a different card type or field order may be used by adding a new export profile.';
-	String get error_model_missing => 'Missing card type';
-	String get error_model_missing_content => 'The corresponding card type of the currently selected profile is missing.\n\nThe profile will be deleted, and the standard profile has now been selected in its place.';
 	String get error_model_changed => 'Card type changed';
 	String get error_model_changed_content => 'The number of fields of the card type corresponding to the selected profile has changed.\n\nThe fields of the currently selected profile have been reset and will require reconfiguration.';
 	String get creator_exporting_as => 'Creating card with profile';
 	String get creator_exporting_as_fields_editing => 'Editing fields for profile';
 	String get creator_exporting_as_enhancements_editing => 'Editing enhancements for profile';
-	String get creator_export_card => 'Create Card';
+	String get creator_export_card => 'Queue Card';
 	String get info_enhancements => 'Enhancements enable the automation of field editing prior to card creation. Pick a slot on the right of a field to allow use of an enhancement. Up to five right slots may be utilised for each field. The enhancement in the left slot of a field will be automatically applied in instant card creation or upon launch of the Card Creator.';
 	String get info_actions => 'Quick actions allow for instant card creation and other automations to be used on dictionary search results. Actions can be assigned via the slots below. Up to six slots may be utilised.';
 	String get no_more_available_enhancements => 'No more available enhancements for this field';
@@ -332,13 +324,14 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get searching_in_progress => 'Searching for ';
 	String get audio_unavailable => 'No audio could be found.';
 	String get no_audio_enhancements => 'No audio enhancements are assigned.';
-	String card_exported({required Object deck}) => 'Card exported to 『${deck}』.';
 	String card_queued_for_anki_package({required Object deck, required Object count}) => 'Card queued for 『${deck}』 (${count} waiting for export).';
 	String get anki_package_empty => 'No cards are waiting to be exported.';
-	String anki_package_exported({required Object count}) => 'Exported ${count} cards. Open the file with Anki on your computer to import them.';
+	String anki_package_exported({required Object count}) => 'Exported ${count} cards. Open the .apkg file in Anki to import them.';
 	String anki_package_translating({required Object count}) => 'Translating ${count} sentences for Anki…';
 	String get anki_package_new_deck => 'New deck';
 	String get anki_package_deck_name => 'Deck name';
+	String get anki_package_busy => 'Anki package operation in progress.';
+	String get anki_package_share_unconfirmed => 'Share could not be confirmed. Cards are still queued.';
 	String get info_incognito_on => 'Incognito mode on. Dictionary, media and search history will not be tracked.';
 	String get info_incognito_off => 'Incognito mode off. Dictionary, media and search history will be tracked.';
 	String get exit_media_title => 'Exit Media';
@@ -451,8 +444,6 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get close_on_export_on => 'The Card Creator will now automatically close upon card export.';
 	String get close_on_export_off => 'The Card Creator will no longer close upon card export.';
 	String get export_profile_empty => 'Your export profile has no set fields and requires configuration.';
-	String get error_export_media_ankidroid => 'There was an error in exporting media to AnkiDroid.';
-	String get error_add_note => 'There was an error in adding a note to AnkiDroid.';
 	String get first_time_setup => 'First-Time Setup';
 	String get first_time_setup_description => 'Welcome to jidoujisho! Set your target language and a default profile will be tailored for you. You can change this later at anytime.';
 	String get maximum_entries => 'Maximum dictionary entry query limit';
@@ -461,7 +452,7 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get prepend_dictionary_names => 'Prepend dictionary name in meaning';
 	String get highlight_on_tap => 'Highlight text on tap';
 	String get no_audio_file => 'No audio file to save.';
-	String get storage_permissions => 'Please grant the following permissions for exporting to AnkiDroid.';
+	String get storage_permissions => 'Please grant storage access to open local media and subtitles.';
 	String get stream => 'Stream';
 	String get network_subtitles_warning => 'Embedded subtitles are unsupported for network streams.';
 	String get accessibility => 'Permission is required to capture text from accessibility events.';
@@ -532,7 +523,6 @@ class _StringsEn implements BaseTranslations<AppLocale, _StringsEn> {
 	String get info_standard_update_content => 'The standard profile now uses the『jidoujisho Kinomoto』 card type.\n\nYour legacy standard profile remains available for backwards compatibility.';
 	late final _StringsRetryingInEn retrying_in = _StringsRetryingInEn._(_root);
 	late final _StringsViewRepliesEn view_replies = _StringsViewRepliesEn._(_root);
-	String get manage_duplicate_checks => 'Manage Duplicate Checks';
 	String get playback_normal => 'Normal Playback Mode';
 	String get playback_condensed => 'Condensed Playback Mode';
 	String get playback_auto_pause => 'Subtitle Pause Playback Mode';
@@ -648,7 +638,6 @@ extension on _StringsEn {
 			case 'dialog_stop': return 'STOP';
 			case 'dialog_done': return 'DONE';
 			case 'reset': return 'Reset';
-			case 'dialog_launch_ankidroid': return 'LAUNCH ANKIDROID';
 			case 'media_item_delete_confirmation': return 'This will clear this item from history. Are you sure you want to do this?';
 			case 'dictionaries_delete_confirmation': return 'Deleting a dictionary will also clear all dictionary results from history. Are you sure you want to do this?';
 			case 'mappings_delete_confirmation': return 'This profile will be deleted. Are you sure you want to do this?';
@@ -704,25 +693,18 @@ extension on _StringsEn {
 			case 'same_name_dictionary_found': return 'Dictionary with same name found.';
 			case 'import_file_extension_invalid': return ({required Object extensions}) => 'This format expects files with the following extensions: ${extensions}';
 			case 'field_label_empty': return 'Empty';
-			case 'model_to_map': return 'Card type to use for new profile';
 			case 'mapping_name': return 'Profile name';
 			case 'mapping_name_hint': return 'Name to assign to profile';
 			case 'error_profile_name': return 'Invalid profile name';
 			case 'error_profile_name_content': return 'A profile with this name already exists or is not valid and cannot be saved.';
 			case 'error_standard_profile_name': return 'Invalid profile name';
 			case 'error_standard_profile_name_content': return 'Cannot rename the standard profile.';
-			case 'error_ankidroid_api': return 'AnkiDroid error';
-			case 'error_ankidroid_api_content': return 'There was an issue communicating with AnkiDroid.\n\nEnsure that the AnkiDroid background service is active and all relevant app permissions are granted in order to continue.';
-			case 'info_standard_model': return 'Standard card type added';
-			case 'info_standard_model_content': return '『jidoujisho Kinomoto』 has been added to AnkiDroid as a new card type.\n\nSetups making use of a different card type or field order may be used by adding a new export profile.';
-			case 'error_model_missing': return 'Missing card type';
-			case 'error_model_missing_content': return 'The corresponding card type of the currently selected profile is missing.\n\nThe profile will be deleted, and the standard profile has now been selected in its place.';
 			case 'error_model_changed': return 'Card type changed';
 			case 'error_model_changed_content': return 'The number of fields of the card type corresponding to the selected profile has changed.\n\nThe fields of the currently selected profile have been reset and will require reconfiguration.';
 			case 'creator_exporting_as': return 'Creating card with profile';
 			case 'creator_exporting_as_fields_editing': return 'Editing fields for profile';
 			case 'creator_exporting_as_enhancements_editing': return 'Editing enhancements for profile';
-			case 'creator_export_card': return 'Create Card';
+			case 'creator_export_card': return 'Queue Card';
 			case 'info_enhancements': return 'Enhancements enable the automation of field editing prior to card creation. Pick a slot on the right of a field to allow use of an enhancement. Up to five right slots may be utilised for each field. The enhancement in the left slot of a field will be automatically applied in instant card creation or upon launch of the Card Creator.';
 			case 'info_actions': return 'Quick actions allow for instant card creation and other automations to be used on dictionary search results. Actions can be assigned via the slots below. Up to six slots may be utilised.';
 			case 'no_more_available_enhancements': return 'No more available enhancements for this field';
@@ -777,13 +759,14 @@ extension on _StringsEn {
 			case 'searching_in_progress': return 'Searching for ';
 			case 'audio_unavailable': return 'No audio could be found.';
 			case 'no_audio_enhancements': return 'No audio enhancements are assigned.';
-			case 'card_exported': return ({required Object deck}) => 'Card exported to 『${deck}』.';
 			case 'card_queued_for_anki_package': return ({required Object deck, required Object count}) => 'Card queued for 『${deck}』 (${count} waiting for export).';
 			case 'anki_package_empty': return 'No cards are waiting to be exported.';
-			case 'anki_package_exported': return ({required Object count}) => 'Exported ${count} cards. Open the file with Anki on your computer to import them.';
+			case 'anki_package_exported': return ({required Object count}) => 'Exported ${count} cards. Open the .apkg file in Anki to import them.';
 			case 'anki_package_translating': return ({required Object count}) => 'Translating ${count} sentences for Anki…';
 			case 'anki_package_new_deck': return 'New deck';
 			case 'anki_package_deck_name': return 'Deck name';
+			case 'anki_package_busy': return 'Anki package operation in progress.';
+			case 'anki_package_share_unconfirmed': return 'Share could not be confirmed. Cards are still queued.';
 			case 'info_incognito_on': return 'Incognito mode on. Dictionary, media and search history will not be tracked.';
 			case 'info_incognito_off': return 'Incognito mode off. Dictionary, media and search history will be tracked.';
 			case 'exit_media_title': return 'Exit Media';
@@ -896,8 +879,6 @@ extension on _StringsEn {
 			case 'close_on_export_on': return 'The Card Creator will now automatically close upon card export.';
 			case 'close_on_export_off': return 'The Card Creator will no longer close upon card export.';
 			case 'export_profile_empty': return 'Your export profile has no set fields and requires configuration.';
-			case 'error_export_media_ankidroid': return 'There was an error in exporting media to AnkiDroid.';
-			case 'error_add_note': return 'There was an error in adding a note to AnkiDroid.';
 			case 'first_time_setup': return 'First-Time Setup';
 			case 'first_time_setup_description': return 'Welcome to jidoujisho! Set your target language and a default profile will be tailored for you. You can change this later at anytime.';
 			case 'maximum_entries': return 'Maximum dictionary entry query limit';
@@ -906,7 +887,7 @@ extension on _StringsEn {
 			case 'prepend_dictionary_names': return 'Prepend dictionary name in meaning';
 			case 'highlight_on_tap': return 'Highlight text on tap';
 			case 'no_audio_file': return 'No audio file to save.';
-			case 'storage_permissions': return 'Please grant the following permissions for exporting to AnkiDroid.';
+			case 'storage_permissions': return 'Please grant storage access to open local media and subtitles.';
 			case 'stream': return 'Stream';
 			case 'network_subtitles_warning': return 'Embedded subtitles are unsupported for network streams.';
 			case 'accessibility': return 'Permission is required to capture text from accessibility events.';
@@ -983,7 +964,6 @@ extension on _StringsEn {
 				one: 'SHOW ${n} REPLY',
 				other: 'SHOW ${n} REPLIES',
 			);
-			case 'manage_duplicate_checks': return 'Manage Duplicate Checks';
 			case 'playback_normal': return 'Normal Playback Mode';
 			case 'playback_condensed': return 'Condensed Playback Mode';
 			case 'playback_auto_pause': return 'Subtitle Pause Playback Mode';

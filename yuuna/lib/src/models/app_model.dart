@@ -9,7 +9,6 @@ import 'package:cancelable_compute/cancelable_compute.dart' as cancelable;
 import 'package:collection/collection.dart';
 import 'package:clipboard/clipboard.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:external_app_launcher/external_app_launcher.dart';
 import 'package:external_path/external_path.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -163,28 +162,14 @@ class AppModel with ChangeNotifier {
     return info != null && (info.isLowRamDevice || info.physicalRamSize <= 2048);
   }
 
-  /// The on-disk package queue is independent of the current destination.
+  /// Persistent queue for the shared Anki package export flow.
   late final AnkiPackageExporter _ankiPackageExporter = AnkiPackageExporter(
       Directory(path.join(_databaseDirectory.path, 'ankiPackageQueue')));
   bool _ankiPackageBusy = false;
 
-  bool get _usesAndroidAnkiPackageExport =>
-      Platform.isAndroid && usesAnkiPackageExport;
-
-  static const _directAnkiDeckPreference = 'last_selected_deck';
-  String get _ankiDeckPreference => _usesAndroidAnkiPackageExport
+  String get _ankiDeckPreference => Platform.isAndroid
       ? 'last_selected_anki_package_deck'
-      : _directAnkiDeckPreference;
-
-  String get _duplicateCheckModelsPreference => _usesAndroidAnkiPackageExport
-      ? 'anki_package_duplicate_check_models'
-      : 'duplicate_check_models';
-
-  /// Whether cards are exported as Anki packages rather than through the
-  /// AnkiDroid API.
-  bool get usesAnkiPackageExport =>
-      !Platform.isAndroid ||
-      _preferences.get('use_anki_package_export', defaultValue: false) == true;
+      : 'last_selected_deck';
 
   /// Used for caching images and audio produced from media seeds.
   DefaultCacheManager get cacheManager => _cacheManager;
@@ -264,11 +249,6 @@ class AppModel with ChangeNotifier {
   Directory get webArchiveDirectory => _webArchiveDirectory;
   late final Directory _webArchiveDirectory;
 
-  /// Directory where media for export is stored for communication with
-  /// third-party APIs. Fallback for failure.
-  Directory get alternateExportDirectory => _alternateExportDirectory;
-  late final Directory _alternateExportDirectory;
-
   /// Directory used as a working directory for dictionary imports.
   Directory get dictionaryImportWorkingDirectory =>
       _dictionaryImportWorkingDirectory;
@@ -339,9 +319,12 @@ class AppModel with ChangeNotifier {
   List<Dictionary> get dictionaries =>
       _database.dictionarys.where().sortByOrder().findAllSync();
 
-  /// Returns all export profiles.
-  List<AnkiMapping> get mappings =>
-      _database.ankiMappings.where().sortByOrder().findAllSync();
+  /// Returns export profiles compatible with the package's field layout.
+  List<AnkiMapping> get mappings => _database.ankiMappings
+      .filter()
+      .modelEqualTo(AnkiMapping.standardModelName)
+      .sortByOrder()
+      .findAllSync();
 
   /// Returns all Mokuro catalogs.
   List<MokuroCatalog> get mokuroCatalogs =>
@@ -782,11 +765,16 @@ class AppModel with ChangeNotifier {
     });
   }
 
-  /// Update the user-defined order of a given dictionary in the database.
-  /// See the dictionary dialog's [ReorderableListView] for usage.
-  void updateMappingsOrder(List<AnkiMapping> newMappings) async {
+  /// Reorder compatible profiles without overwriting stored legacy profiles.
+  void updateMappingsOrder(List<AnkiMapping> newMappings) {
+    final previous = mappings;
+    for (var i = 0; i < newMappings.length; i++) {
+      newMappings[i].order = previous[i].order;
+    }
     _database.writeTxnSync(() {
-      _database.ankiMappings.clearSync();
+      _database.ankiMappings.deleteAllSync(
+        [for (final mapping in previous) mapping.id!],
+      );
       _database.ankiMappings.putAllSync(newMappings);
     });
   }
@@ -1300,7 +1288,6 @@ class AppModel with ChangeNotifier {
 
     /// Perform startup activities unnecessary to further initialisation here.
     await requestExternalStoragePermissions();
-    await requestAnkidroidPermissions();
 
     /// These directories will commonly be accessed.
     _temporaryDirectory = await getTemporaryDirectory();
@@ -1320,7 +1307,6 @@ class AppModel with ChangeNotifier {
     _dictionaryImportWorkingDirectory = Directory(
         path.join(appDirectory.path, 'dictionaryImportWorkingDirectory'));
     _exportDirectory = await prepareJidoujishoDirectory();
-    _alternateExportDirectory = await prepareFallbackJidoujishoDirectory();
     _webArchiveDirectory =
         Directory(path.join(appDirectory.path, 'webArchive'));
 
@@ -1463,41 +1449,21 @@ class AppModel with ChangeNotifier {
     return locales[localeTag]!;
   }
 
-  /// Get the last selected model from persisted preferences.
-  String? get lastSelectedModel {
-    String? modelName = _preferences.get('last_selected_model');
-    return modelName;
-  }
-
-  /// Get the last selected mapping from persisted preferences. This should
-  /// always be guaranteed to have a result, as it is impossible to delete the
-  /// default mapping.
+  /// The selected compatible profile, or Standard for older installations
+  /// that selected a profile for an external card type.
   AnkiMapping get lastSelectedMapping {
-    String mappingName = lastSelectedMappingName;
-
-    AnkiMapping mapping = _database.ankiMappings
-            .where()
-            .labelEqualTo(mappingName)
-            .findFirstSync() ??
-        _database.ankiMappings
-            .where()
-            .labelEqualTo(mappings.first.label)
-            .findFirstSync()!;
-
-    return mapping;
-  }
-
-  /// Get the last selected mapping's name from persisted preferences. This is
-  /// faster than getting the mapping specifically from the database.
-  String get lastSelectedMappingName {
-    // Keep the direct profile selected while using Standard for packages.
-    if (_usesAndroidAnkiPackageExport) {
-      return AnkiMapping.standardProfileName;
+    final selected = _preferences.get('last_selected_mapping',
+        defaultValue: AnkiMapping.standardProfileName) as String;
+    final query = _database.ankiMappings.where();
+    final mapping = query.labelEqualTo(selected).findFirstSync();
+    if (mapping != null && mapping.model == AnkiMapping.standardModelName) {
+      return mapping;
     }
-    String mappingName = _preferences.get('last_selected_mapping',
-        defaultValue: mappings.first.label);
-    return mappingName;
+    return query.labelEqualTo(AnkiMapping.standardProfileName).findFirstSync()!;
   }
+
+  /// The selected export profile's name.
+  String get lastSelectedMappingName => lastSelectedMapping.label;
 
   /// Persist a new target language in preferences.
   Future<void> setTargetLanguage(Language language) async {
@@ -1522,13 +1488,6 @@ class AppModel with ChangeNotifier {
     String lastDictionaryFormatName = dictionaryFormat.uniqueKey;
     await _preferences.put(
         'last_selected_dictionary_format', lastDictionaryFormatName);
-  }
-
-  /// Persist a new last selected model name. This is called when the user
-  /// changes the selected model to map in the profiles menu.
-  Future<void> setLastSelectedModelName(String modelName) async {
-    await _preferences.put('last_selected_model', modelName);
-    notifyListeners();
   }
 
   /// Persist a new last selected deck name. This is called when the user
@@ -1582,19 +1541,12 @@ class AppModel with ChangeNotifier {
     );
   }
 
-  /// Show the language menu. This should be callable from many parts of the
-  /// app, so it is appropriately handled by the model.
+  /// Show the package export profiles menu.
   Future<void> showProfilesMenu() async {
-    List<String> models = await getModelList();
-    String initialModel = lastSelectedModel ?? models.first;
-
     await showDialog(
       barrierDismissible: true,
       context: navigatorKey.currentContext!,
-      builder: (context) => ProfilesDialogPage(
-        models: models,
-        initialModel: initialModel,
-      ),
+      builder: (context) => const ProfilesDialogPage(),
     );
 
     notifyListeners();
@@ -1805,11 +1757,12 @@ class AppModel with ChangeNotifier {
 
   /// Delete a selected mapping from the database.
   void deleteMapping(AnkiMapping mapping) async {
+    final wasSelected = mapping.label == lastSelectedMappingName;
     _database.writeTxnSync(() {
       _database.ankiMappings.deleteSync(mapping.id!);
     });
 
-    if (mapping.label == lastSelectedMappingName) {
+    if (wasSelected) {
       await setLastSelectedMapping(mappings.first);
     }
   }
@@ -2051,147 +2004,6 @@ class AppModel with ChangeNotifier {
     }
   }
 
-  /// Used to communicate back and forth with Dart and native code.
-  static const MethodChannel methodChannel =
-      MethodChannel('app.arianneorpilla.yuuna/anki');
-
-  /// Let Android users choose a destination without contacting AnkiDroid.
-  Future<void> showAnkiDestinationMenu() async {
-    final usePackage = usesAnkiPackageExport;
-    final selection = await showDialog<bool>(
-      context: navigatorKey.currentContext!,
-      builder: (context) => SimpleDialog(
-        title: const Text('Anki destination'),
-        children: [
-          ListTile(
-            onTap: () => Navigator.pop(context, false),
-            leading: Icon(usePackage
-                ? Icons.radio_button_off
-                : Icons.radio_button_checked),
-            title: const Text('AnkiDroid (direct)'),
-            subtitle: const Text('Add cards directly using your export profile.'),
-          ),
-          ListTile(
-            onTap: () => Navigator.pop(context, true),
-            leading: Icon(usePackage
-                ? Icons.radio_button_checked
-                : Icons.radio_button_off),
-            title: const Text('Anki package (.apkg)'),
-            subtitle: const Text('Queue cards to share from the home menu. '
-                'AnkiDroid is not required.'),
-          ),
-        ],
-      ),
-    );
-    if (selection == null || selection == usePackage) {
-      return;
-    }
-    await _preferences.put('use_anki_package_export', selection);
-    notifyListeners();
-    if (!selection) {
-      await requestAnkidroidPermissions();
-    }
-  }
-
-  /// Shows the AnkiDroid API message. Called when an Anki-related API get call
-  /// fails.
-  Future<void> showAnkidroidApiMessage() async {
-    await requestAnkidroidPermissions();
-
-    final changeDestination = await showDialog<bool>(
-      barrierDismissible: true,
-      context: _navigatorKey.currentContext!,
-      builder: (context) => AlertDialog(
-        title: Text(t.error_ankidroid_api),
-        content: Text(
-          t.error_ankidroid_api_content,
-        ),
-        actions: [
-          TextButton(
-            child: const Text('CHANGE ANKI DESTINATION'),
-            onPressed: () => Navigator.pop(context, true),
-          ),
-          TextButton(
-            child: Text(t.dialog_launch_ankidroid),
-            onPressed: () async {
-              final navigator = Navigator.of(context);
-              await LaunchApp.openApp(
-                androidPackageName: 'com.ichi2.anki',
-                openStore: true,
-              );
-              navigator.pop();
-            },
-          ),
-          TextButton(
-            child: Text(t.dialog_close),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ],
-      ),
-    );
-    if (changeDestination == true) {
-      await showAnkiDestinationMenu();
-    }
-  }
-
-  /// Used to ask for AnkiDroid database permissions. Should be called at
-  /// startup.
-  Future<void> requestAnkidroidPermissions() async {
-    if (usesAnkiPackageExport) {
-      return;
-    }
-    await methodChannel.invokeMethod('requestAnkidroidPermissions');
-  }
-
-  /// Adds the default 'jidoujisho Kinomoto' model to the list of Anki card types.
-  Future<void> addDefaultModelIfMissing() async {
-    List<String> models = await getModelList();
-    if (!models.contains(AnkiMapping.standardModelName)) {
-      methodChannel.invokeMethod('addDefaultModel');
-
-      await showDialog(
-        barrierDismissible: true,
-        context: _navigatorKey.currentContext!,
-        builder: (context) => AlertDialog(
-          title: Text(t.info_standard_model),
-          content: Text(
-            t.info_standard_model_content,
-          ),
-          actions: [
-            TextButton(
-              child: Text(t.dialog_close),
-              onPressed: () => Navigator.pop(context),
-            ),
-          ],
-        ),
-      );
-    }
-  }
-
-  /// Get the file to be written to for image export.
-  File getImageExportFile({bool fallback = false}) {
-    String imagePath = path.join(
-        (fallback ? alternateExportDirectory : exportDirectory).path,
-        'exportImage.jpg');
-    return File(imagePath);
-  }
-
-  /// Get the placeholder file to compress for image export.
-  File getImageCompressedFile({bool fallback = false}) {
-    String imagePath = path.join(
-        (fallback ? alternateExportDirectory : exportDirectory).path,
-        'compressedImage.jpg');
-    return File(imagePath);
-  }
-
-  /// Get the file to be written to for audio export.
-  File getAudioExportFile({bool fallback = false}) {
-    String audioPath = path.join(
-        (fallback ? alternateExportDirectory : exportDirectory).path,
-        'exportAudio.mp3');
-    return File(audioPath);
-  }
-
   /// Get the file to be written to for image export.
   File getPreviewImageFile(Directory directory, int index) {
     String imagePath = path.join(directory.path, 'previewImage$index.jpg');
@@ -2210,349 +2022,86 @@ class AppModel with ChangeNotifier {
     return File(imagePath);
   }
 
-  /// Get the decks offered by the current Anki destination.
-  Future<List<String>> getDecks() async {
-    if (usesAnkiPackageExport) {
-      return _ankiPackageExporter.decks;
-    }
-
-    try {
-      Map<dynamic, dynamic> result =
-          await methodChannel.invokeMethod('getDecks');
-      List<String> decks = result.values.toList().cast<String>();
-
-      decks.sort((a, b) => a.compareTo(b));
-      final selected =
-          _preferences.get(_directAnkiDeckPreference, defaultValue: 'Default');
-      if (decks.isNotEmpty && !decks.contains(selected)) {
-        await _preferences.put(_directAnkiDeckPreference,
-            decks.contains('Default') ? 'Default' : decks.first);
-      }
-      return decks;
-    } catch (e) {
-      await showAnkidroidApiMessage();
-      rethrow;
-    }
-  }
-
-  /// Get a list of models from the Anki background service that can be used
-  /// for export.
-  Future<List<String>> getModelList() async {
-    /// Anki packages always carry the standard note type.
-    if (usesAnkiPackageExport) {
-      return [AnkiMapping.standardModelName];
-    }
-
-    try {
-      Map<dynamic, dynamic> result =
-          await methodChannel.invokeMethod('getModelList');
-      List<String> models = result.values.toList().cast<String>();
-
-      models.sort((a, b) => a.compareTo(b));
-      return models;
-    } catch (e) {
-      await showAnkidroidApiMessage();
-      rethrow;
-    }
-  }
-
   /// Get the target language from persisted preferences.
   DictionaryFormat getDictionaryFormat(Dictionary dictionary) {
     return dictionaryFormats[dictionary.formatKey]!;
   }
 
-  /// Get a list of field names for a given [model] name in Anki. This function
-  /// assumes that the model name can be found in [getDecks] and is valid.
-  Future<List<String>> getFieldList(String model) async {
-    if (usesAnkiPackageExport) {
-      if (model != AnkiMapping.standardModelName) {
-        throw ArgumentError.value(model, 'model', 'Unknown note type');
-      }
-      return List.of(AnkiPackageExporter.standardFields);
-    }
+  /// Check for a card already queued or exported by this app.
+  Future<bool> checkForDuplicates(String key) async =>
+      _ankiPackageExporter.hasDuplicate(key);
 
-    try {
-      List<String> fields = List<String>.from(
-        await methodChannel.invokeMethod(
-          'getFieldList',
-          <String, dynamic>{
-            'model': model,
-          },
-        ),
-      );
-
-      return fields;
-    } catch (e) {
-      showAnkidroidApiMessage();
-      rethrow;
-    }
-  }
-
-  /// Given a value and a model name, checks if there are cards that have a
-  /// first field with a matching value.
-  Future<bool> checkForDuplicates(String key) async {
-    if (usesAnkiPackageExport) {
-      return (!_usesAndroidAnkiPackageExport ||
-              duplicateCheckModels.contains(AnkiMapping.standardModelName)) &&
-          _ankiPackageExporter.hasDuplicate(key);
-    }
-
-    try {
-      final result = await methodChannel.invokeMethod(
-        'checkForDuplicates',
-        <String, dynamic>{
-          'models': duplicateCheckModels,
-          'key': key,
-        },
-      );
-      return result;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /// Add a note with certain [creatorFieldValues] and a [mapping] of fields to
-  /// a model to a given [deck].
+  /// Queue a note and its media for Anki package export.
   Future<void> addNote({
     required CreatorFieldValues creatorFieldValues,
     required AnkiMapping mapping,
     required String deck,
     required Function() onSuccess,
   }) async {
-    final exporter = usesAnkiPackageExport ? _ankiPackageExporter : null;
-    final androidPackage = Platform.isAndroid && exporter != null;
-    if (androidPackage && !_beginAnkiPackageOperation()) {
+    if (mapping.isExportFieldsEmpty) {
+      Fluttertoast.showToast(msg: t.export_profile_empty);
+      return;
+    }
+    if (!_beginAnkiPackageOperation()) {
       return;
     }
     try {
-      // The package exporter expects canonical fields, even if the user
-      // changed the Standard profile's AnkiDroid mapping.
-      await _addNote(
-        creatorFieldValues: creatorFieldValues,
-        mapping: androidPackage
-            ? AnkiMapping.defaultMapping(language: targetLanguage, order: 0)
-            : mapping,
+      final exporter = _ankiPackageExporter;
+      final timestamp = intl.DateFormat('yyyyMMddTkkmmss').format(DateTime.now());
+      final preferredName = 'jidoujisho-$timestamp';
+      final exportedImages = <Field, String>{};
+      final exportedAudio = <Field, String>{};
+
+      for (final entry in creatorFieldValues.imagesToExport.entries) {
+        if (!entry.value.existsSync()) {
+          continue;
+        }
+        final compressed =
+            File(path.join(temporaryDirectory.path, 'anki-image.jpg'));
+        try {
+          final image = await FlutterImageCompress.compressAndGetFile(
+            entry.value.path,
+            compressed.path,
+            quality: 70,
+            keepExif: true,
+          );
+          if (image == null) {
+            throw StateError('Could not compress the Anki image.');
+          }
+          exportedImages[entry.key] =
+              exporter.addMedia(file: compressed, preferredName: preferredName);
+        } finally {
+          if (compressed.existsSync()) {
+            compressed.deleteSync();
+          }
+        }
+      }
+      for (final entry in creatorFieldValues.audioToExport.entries) {
+        if (entry.value.existsSync()) {
+          exportedAudio[entry.key] =
+              exporter.addMedia(file: entry.value, preferredName: preferredName);
+        }
+      }
+
+      exporter.addNote(
         deck: deck,
-        onSuccess: onSuccess,
-        exporter: exporter,
+        fields: getCardFields(
+          creatorFieldValues: creatorFieldValues,
+          mapping: mapping,
+          exportedImages: exportedImages,
+          exportedAudio: exportedAudio,
+        ),
+        tags: creatorFieldValues.textValues[TagsField.instance]?.split(' ') ?? [],
       );
-    } finally {
-      if (androidPackage) {
-        _ankiPackageBusy = false;
-      }
-    }
-  }
-
-  Future<void> _addNote({
-    required CreatorFieldValues creatorFieldValues,
-    required AnkiMapping mapping,
-    required String deck,
-    required Function() onSuccess,
-    required AnkiPackageExporter? exporter,
-  }) async {
-    if (mapping.isExportFieldsEmpty) {
-      Fluttertoast.showToast(
-        msg: t.export_profile_empty,
-        toastLength: Toast.LENGTH_SHORT,
-        gravity: ToastGravity.BOTTOM,
-      );
-      return;
-    }
-
-    Map<Field, String> exportedImages = {};
-    Map<Field, String> exportedAudio = {};
-
-    for (MapEntry<Field, File> entry
-        in creatorFieldValues.imagesToExport.entries) {
-      Field field = entry.key;
-      File exportFile = entry.value;
-
-      String timestamp =
-          intl.DateFormat('yyyyMMddTkkmmss').format(DateTime.now());
-      String preferredName = 'jidoujisho-$timestamp';
-
-      String? imageFileName;
-      if (exportFile.existsSync()) {
-        imageFileName = await _addFileToMedia(
-          exportFile: exportFile,
-          preferredName: preferredName,
-          mimeType: 'image',
-          exporter: exporter,
-          fallback: Platform.isAndroid && exporter != null,
-        );
-
-        exportedImages[field] = imageFileName;
-      }
-    }
-
-    for (MapEntry<Field, File> entry
-        in creatorFieldValues.audioToExport.entries) {
-      Field field = entry.key;
-      File exportFile = entry.value;
-
-      String timestamp =
-          intl.DateFormat('yyyyMMddTkkmmss').format(DateTime.now());
-      String preferredName = 'jidoujisho-$timestamp';
-
-      String? audioFileName;
-      if (exportFile.existsSync()) {
-        audioFileName = await _addFileToMedia(
-          exportFile: exportFile,
-          preferredName: preferredName,
-          mimeType: 'audio',
-          exporter: exporter,
-          fallback: Platform.isAndroid && exporter != null,
-        );
-
-        exportedAudio[field] = audioFileName;
-      }
-    }
-
-    String model = mapping.model;
-    List<String> fields = getCardFields(
-      creatorFieldValues: creatorFieldValues,
-      mapping: mapping,
-      exportedImages: exportedImages,
-      exportedAudio: exportedAudio,
-    );
-
-    List<String> tags =
-        creatorFieldValues.textValues[TagsField.instance]?.split(' ') ?? [];
-
-    if (exporter != null) {
-      exporter.addNote(deck: deck, fields: fields, tags: tags);
       Fluttertoast.showToast(
         msg: t.card_queued_for_anki_package(
           deck: deck,
           count: exporter.pendingNotes.length,
         ),
-        toastLength: Toast.LENGTH_SHORT,
-        gravity: ToastGravity.BOTTOM,
       );
-      onSuccess.call();
-      return;
-    }
-
-    try {
-      await methodChannel.invokeMethod(
-        'addNote',
-        <String, dynamic>{
-          'deck': deck,
-          'model': model,
-          'fields': fields,
-          'tags': tags,
-        },
-      );
-
-      Fluttertoast.showToast(
-        msg: t.card_exported(deck: deck),
-        toastLength: Toast.LENGTH_SHORT,
-        gravity: ToastGravity.BOTTOM,
-      );
-
-      onSuccess.call();
-    } on PlatformException {
-      debugPrint('Failed to add note');
-
-      Fluttertoast.showToast(
-        msg: t.error_add_note,
-        toastLength: Toast.LENGTH_SHORT,
-        gravity: ToastGravity.BOTTOM,
-      );
-
-      rethrow;
+      onSuccess();
     } finally {
-      debugPrint('Added note to Anki media');
-    }
-  }
-
-  /// Add a file to Anki media. [mimeType] can be 'image' or 'audio'.
-  /// [preferredName] is used as a prefix to the file when exported to the
-  /// media store. Returns the name of the file once successfully added to
-  /// Anki media.
-  Future<String> _addFileToMedia({
-    required File exportFile,
-    required String preferredName,
-    required String mimeType,
-    required AnkiPackageExporter? exporter,
-    bool fallback = false,
-  }) async {
-    late File destinationFile;
-    if (mimeType == 'image') {
-      destinationFile = getImageExportFile(fallback: fallback);
-    } else if (mimeType == 'audio') {
-      destinationFile = getAudioExportFile(fallback: fallback);
-    } else {
-      throw Exception('Invalid mime type, must be image or audio');
-    }
-
-    if (destinationFile.existsSync()) {
-      destinationFile.deleteSync();
-    }
-
-    String destinationPath = destinationFile.path;
-    if (mimeType == 'image') {
-      File compressedFile = getImageCompressedFile(fallback: fallback);
-      if (compressedFile.existsSync()) {
-        compressedFile.deleteSync();
-      }
-      await FlutterImageCompress.compressAndGetFile(
-        exportFile.path,
-        compressedFile.path,
-        quality: 70,
-        keepExif: true,
-      );
-
-      debugPrint('Original image size: ${exportFile.lengthSync()} bytes');
-      debugPrint('Compressed image size: ${compressedFile.lengthSync()} bytes');
-
-      compressedFile.copySync(destinationPath);
-    } else {
-      exportFile.copySync(destinationPath);
-    }
-
-    if (exporter != null) {
-      String name = exporter.addMedia(
-        file: destinationFile,
-        preferredName: preferredName,
-      );
-      destinationFile.deleteSync();
-      return name;
-    }
-
-    try {
-      String response = await methodChannel.invokeMethod(
-        'addFileToMedia',
-        <String, String>{
-          'filename': destinationPath,
-          'preferredName': preferredName,
-          'mimeType': mimeType,
-        },
-      );
-      debugPrint('Added $mimeType for [$preferredName] to Anki media');
-      if (destinationFile.existsSync()) {
-        destinationFile.deleteSync();
-      }
-
-      return response;
-    } on PlatformException {
-      if (fallback) {
-        Fluttertoast.showToast(
-          msg: t.error_export_media_ankidroid,
-          toastLength: Toast.LENGTH_SHORT,
-          gravity: ToastGravity.BOTTOM,
-        );
-
-        rethrow;
-      } else {
-        return _addFileToMedia(
-          exportFile: exportFile,
-          preferredName: preferredName,
-          mimeType: mimeType,
-          exporter: exporter,
-          fallback: true,
-        );
-      }
+      _ankiPackageBusy = false;
     }
   }
 
@@ -2607,11 +2156,10 @@ class AppModel with ChangeNotifier {
     ];
   }
 
-  // Android can change destinations while the share sheet is being prepared.
-  // Keep queue/media writes out of the snapshot-to-handoff interval.
+  // Keep queue and media writes out of the snapshot-to-handoff interval.
   bool _beginAnkiPackageOperation() {
     if (_ankiPackageBusy) {
-      Fluttertoast.showToast(msg: 'Anki package operation in progress.');
+      Fluttertoast.showToast(msg: t.anki_package_busy);
       return false;
     }
     _ankiPackageBusy = true;
@@ -2622,15 +2170,13 @@ class AppModel with ChangeNotifier {
   /// in the Files app) and open the share sheet so it can be sent to a
   /// computer. The queue is cleared once the package is handed off.
   Future<void> exportAnkiPackage() async {
-    if (Platform.isAndroid && !_beginAnkiPackageOperation()) {
+    if (!_beginAnkiPackageOperation()) {
       return;
     }
     try {
       await _exportAnkiPackage();
     } finally {
-      if (Platform.isAndroid) {
-        _ankiPackageBusy = false;
-      }
+      _ankiPackageBusy = false;
     }
   }
 
@@ -2678,29 +2224,23 @@ class AppModel with ChangeNotifier {
     if (result.status == ShareResultStatus.dismissed) {
       return;
     }
-    if (Platform.isAndroid && result.status != ShareResultStatus.success) {
+    if (result.status != ShareResultStatus.success) {
       Fluttertoast.showToast(
-        msg: 'Share could not be confirmed. Cards are still queued.',
+        msg: t.anki_package_share_unconfirmed,
       );
       return;
     }
 
     exporter.markExported();
     Fluttertoast.showToast(
-      msg: Platform.isAndroid
-          ? 'Shared $count cards. Import the .apkg file in Anki.'
-          : t.anki_package_exported(count: count),
+      msg: t.anki_package_exported(count: count),
       toastLength: Toast.LENGTH_LONG,
       gravity: ToastGravity.BOTTOM,
     );
     notifyListeners();
   }
 
-  /// Returns the list that will be passed to the Anki card creation API to
-  /// fill a card's fields. The contents of the list will correspond to the
-  /// order of the [mapping] provided, with each field in the list replaced
-  /// with the corresponding [creatorFieldValues] or in the case of the image
-  /// and audio fields, the file names.
+  /// Write fields in [mapping] order, referencing packaged image/audio files.
   static List<String> getCardFields({
     required CreatorFieldValues creatorFieldValues,
     required AnkiMapping mapping,
@@ -2747,26 +2287,6 @@ class AppModel with ChangeNotifier {
     return fields;
   }
 
-  /// Returns whether or not a given [AnkiMapping] has the same amount of
-  /// fields as the model it uses.
-  Future<bool> profileFieldMatchesCardTypeCount(AnkiMapping mapping) async {
-    List<String> fields = await getFieldList(mapping.model);
-    return mapping.exportFieldKeys.length == fields.length;
-  }
-
-  /// Returns whether or not a given [AnkiMapping]'s model exists in Anki.
-  Future<bool> profileModelExists(AnkiMapping mapping) async {
-    List<String> models = await getModelList();
-    return models.contains(mapping.model);
-  }
-
-  /// Persist the standard profile as the last selected mapping.
-  Future<void> selectStandardProfile() async {
-    await _preferences.put(
-        'last_selected_mapping', AnkiMapping.standardProfileName);
-    notifyListeners();
-  }
-
   /// Refresh all screens and have them respond to new variables.
   Future<void> refresh() async {
     notifyListeners();
@@ -2775,9 +2295,8 @@ class AppModel with ChangeNotifier {
   /// Resets a profile's fields such that it will have the model's number of
   /// fields, all empty.
   Future<void> resetProfileFields(AnkiMapping mapping) async {
-    List<String> fields = await getFieldList(mapping.model);
-    List<String?> exportFieldKeys =
-        List.generate(fields.length, (index) => null);
+    final exportFieldKeys =
+        List<String?>.filled(AnkiPackageExporter.standardFields.length, null);
 
     AnkiMapping resetMapping =
         mapping.copyWith(exportFieldKeys: exportFieldKeys);
@@ -2795,46 +2314,9 @@ class AppModel with ChangeNotifier {
     required BuildContext context,
     required AnkiMapping mapping,
   }) async {
-    if (_usesAndroidAnkiPackageExport) {
-      return;
-    }
-
     final navigator = Navigator.of(context);
-
-    /// Ensure that the following case never happens to the default profile.
-    await addDefaultModelIfMissing();
-
-    bool newMappingModelExists = await profileModelExists(mapping);
-
-    if (!newMappingModelExists) {
-      if (context.mounted) {
-        await showDialog(
-          barrierDismissible: true,
-          context: context,
-          builder: (_) => AlertDialog(
-            title: Text(t.error_model_missing),
-            content: Text(
-              t.error_model_missing_content,
-            ),
-            actions: [
-              TextButton(
-                onPressed: navigator.pop,
-                child: Text(t.dialog_close),
-              ),
-            ],
-          ),
-        );
-      }
-
-      await selectStandardProfile();
-      deleteMapping(mapping);
-      return;
-    }
-
-    bool newMappingModelLengthMatches =
-        await profileFieldMatchesCardTypeCount(mapping);
-
-    if (!newMappingModelLengthMatches) {
+    if (mapping.exportFieldKeys.length !=
+        AnkiPackageExporter.standardFields.length) {
       if (context.mounted) {
         await showDialog(
           barrierDismissible: true,
@@ -2871,7 +2353,7 @@ class AppModel with ChangeNotifier {
   }) async {
     _currentMediaPauseController.add(null);
 
-    List<String> decks = await getDecks();
+    final decks = _ankiPackageExporter.decks;
 
     CreatorModel creatorModel = ref.watch(creatorProvider);
     creatorModel.clearAll(
@@ -2996,7 +2478,7 @@ class AppModel with ChangeNotifier {
   /// A helper function for opening the creator from any page in the
   /// application for editing enhancements.
   Future<void> openCreatorEnhancementsEditor() async {
-    List<String> decks = await getDecks();
+    final decks = _ankiPackageExporter.decks;
 
     await Navigator.push(
       _navigatorKey.currentContext!,
@@ -3017,7 +2499,7 @@ class AppModel with ChangeNotifier {
   // A helper function for opening the creator from any page in the
   /// application for editing fields.
   Future<void> openCreatorFieldsEditor() async {
-    List<String> decks = await getDecks();
+    final decks = _ankiPackageExporter.decks;
 
     await Navigator.push(
       _navigatorKey.currentContext!,
@@ -4110,18 +3592,6 @@ class AppModel with ChangeNotifier {
   /// Set the saved value that the user has set for the [TagsField].
   void setSavedTags(String value) async {
     await _preferences.put('saved_tags', value);
-  }
-
-  /// Get the list of model names that will be checked for duplicates.
-  List<String> get duplicateCheckModels {
-    return _preferences.get(_duplicateCheckModelsPreference, defaultValue: [
-      AnkiMapping.standardModelName,
-    ]);
-  }
-
-  /// Set the list of model names that will be checked for duplicates.
-  void setDuplicateCheckModels(List<String> value) async {
-    await _preferences.put(_duplicateCheckModelsPreference, value);
   }
 
   /// Get whether or not bookmarks have been populated.

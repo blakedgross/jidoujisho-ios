@@ -84,7 +84,7 @@ abstract class AnkiNoteType {
     required int modifiedSeconds,
   });
 
-  /// The note type the Android build creates through the AnkiDroid API.
+  /// The standard note type used for non-Japanese exports.
   static final AnkiNoteType standard = TemplatedAnkiNoteType(
     id: AnkiPackageExporter.standardModelId,
     name: AnkiMapping.standardModelName,
@@ -238,10 +238,8 @@ class BundledAnkiNoteType extends AnkiNoteType {
 
 /// Exports cards as an Anki package (.apkg) for import into desktop Anki.
 ///
-/// Used where AnkiDroid's content provider does not exist (iOS). Notes and
-/// their media are queued on disk under [rootDirectory]; [buildPackage]
-/// writes the queue as an .apkg containing an [AnkiNoteType], decks, notes,
-/// cards and media.
+/// Notes and their media are queued on disk under [rootDirectory];
+/// [buildPackage] writes the queue as an .apkg with decks, cards and media.
 class AnkiPackageExporter {
   /// Create an exporter persisting its queue in [rootDirectory].
   AnkiPackageExporter(this.rootDirectory) {
@@ -251,8 +249,7 @@ class AnkiPackageExporter {
   /// Directory holding the queue, media and exported key history.
   final Directory rootDirectory;
 
-  /// Fields of the standard note type, identical to the one the Android
-  /// build creates through the AnkiDroid API.
+  /// Field layout used by the queue and by the standard note type.
   static const List<String> standardFields = [
     'Term',
     'Reading',
@@ -382,8 +379,7 @@ class AnkiPackageExporter {
     _writeQueue(notes);
   }
 
-  /// Whether a queued or previously exported note has [key] as its first
-  /// field, mirroring AnkiDroid's duplicate check.
+  /// Whether a queued or previously exported note has [key] in its first field.
   bool hasDuplicate(String key) {
     String stripped = stripHtmlMedia(key);
     return _exportedKeys.contains(stripped) ||

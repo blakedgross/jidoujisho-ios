@@ -56,7 +56,6 @@
     "dialog_stop": "STOP",
     "dialog_done": "DONE",
     "reset": "Reset",
-    "dialog_launch_ankidroid": "LAUNCH ANKIDROID",
     "media_item_delete_confirmation":
         "This will clear this item from history. Are you sure you want to do this?",
     "dictionaries_delete_confirmation":
@@ -115,7 +114,6 @@
     "import_file_extension_invalid":
         "This format expects files with the following extensions: $extensions",
     "field_label_empty": "Empty",
-    "model_to_map": "Card type to use for new profile",
     "mapping_name": "Profile name",
     "mapping_name_hint": "Name to assign to profile",
     "error_profile_name": "Invalid profile name",
@@ -123,15 +121,6 @@
     "error_standard_profile_name": "Invalid profile name",
     "error_standard_profile_name_content":
         "Cannot rename the standard profile.",
-    "error_ankidroid_api": "AnkiDroid error",
-    "error_ankidroid_api_content":
-        "There was an issue communicating with AnkiDroid.\n\nEnsure that the AnkiDroid background service is active and all relevant app permissions are granted in order to continue.",
-    "info_standard_model": "Standard card type added",
-    "info_standard_model_content":
-        "『jidoujisho Kinomoto』 has been added to AnkiDroid as a new card type.\n\nSetups making use of a different card type or field order may be used by adding a new export profile.",
-    "error_model_missing": "Missing card type",
-    "error_model_missing_content":
-        "The corresponding card type of the currently selected profile is missing.\n\nThe profile will be deleted, and the standard profile has now been selected in its place.",
     "error_model_changed": "Card type changed",
     "error_model_changed_content":
         "The number of fields of the card type corresponding to the selected profile has changed.\n\nThe fields of the currently selected profile have been reset and will require reconfiguration.",
@@ -139,7 +128,7 @@
     "creator_exporting_as_fields_editing": "Editing fields for profile",
     "creator_exporting_as_enhancements_editing":
         "Editing enhancements for profile",
-    "creator_export_card": "Create Card",
+    "creator_export_card": "Queue Card",
     "info_enhancements":
         "Enhancements enable the automation of field editing prior to card creation. Pick a slot on the right of a field to allow use of an enhancement. Up to five right slots may be utilised for each field. The enhancement in the left slot of a field will be automatically applied in instant card creation or upon launch of the Card Creator.",
     "info_actions":
@@ -200,13 +189,14 @@
     "searching_in_progress": "Searching for ",
     "audio_unavailable": "No audio could be found.",
     "no_audio_enhancements": "No audio enhancements are assigned.",
-    "card_exported": "Card exported to 『$deck』.",
     "card_queued_for_anki_package": "Card queued for 『$deck』 ($count waiting for export).",
     "anki_package_empty": "No cards are waiting to be exported.",
-    "anki_package_exported": "Exported $count cards. Open the file with Anki on your computer to import them.",
+    "anki_package_exported": "Exported $count cards. Open the .apkg file in Anki to import them.",
     "anki_package_translating": "Translating $count sentences for Anki…",
     "anki_package_new_deck": "New deck",
     "anki_package_deck_name": "Deck name",
+    "anki_package_busy": "Anki package operation in progress.",
+    "anki_package_share_unconfirmed": "Share could not be confirmed. Cards are still queued.",
     "info_incognito_on":
         "Incognito mode on. Dictionary, media and search history will not be tracked.",
     "info_incognito_off":
@@ -328,9 +318,6 @@
         "The Card Creator will no longer close upon card export.",
     "export_profile_empty":
         "Your export profile has no set fields and requires configuration.",
-    "error_export_media_ankidroid":
-        "There was an error in exporting media to AnkiDroid.",
-    "error_add_note": "There was an error in adding a note to AnkiDroid.",
     "first_time_setup": "First-Time Setup",
     "first_time_setup_description": "Welcome to jidoujisho! Set your target language and a default profile will be tailored for you. You can change this later at anytime.",
     "maximum_entries": "Maximum dictionary entry query limit",
@@ -339,7 +326,7 @@
     "prepend_dictionary_names": "Prepend dictionary name in meaning",
     "highlight_on_tap": "Highlight text on tap",
     "no_audio_file": "No audio file to save.",
-    "storage_permissions": "Please grant the following permissions for exporting to AnkiDroid.",
+    "storage_permissions": "Please grant storage access to open local media and subtitles.",
     "stream": "Stream",
     "network_subtitles_warning": "Embedded subtitles are unsupported for network streams.",
     "accessibility": "Permission is required to capture text from accessibility events.",
@@ -421,7 +408,6 @@
           "other": "SHOW $n REPLIES"
         }
       },
-    "manage_duplicate_checks": "Manage Duplicate Checks",
     "playback_normal": "Normal Playback Mode",
     "playback_condensed": "Condensed Playback Mode",
     "playback_auto_pause": "Subtitle Pause Playback Mode",

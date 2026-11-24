@@ -315,8 +315,6 @@ class _HomePageState extends BasePageState<HomePage>
   }
 
   List<PopupMenuItem<VoidCallback>> getMenuItems() {
-    final isAndroid = appModel.androidDeviceInfo != null;
-    final usesPackage = appModel.usesAnkiPackageExport;
     return [
       buildPopupItem(
         label:
@@ -347,24 +345,16 @@ class _HomePageState extends BasePageState<HomePage>
         icon: Icons.translate,
         action: appModel.showLanguageMenu,
       ),
-      if (isAndroid)
-        buildPopupItem(
-          label: 'Anki destination',
-          icon: Icons.swap_horiz,
-          action: appModel.showAnkiDestinationMenu,
-        ),
-      if (!isAndroid || !usesPackage)
-        buildPopupItem(
-          label: t.options_profiles,
-          icon: Icons.switch_account,
-          action: appModel.showProfilesMenu,
-        ),
-      if (isAndroid || usesPackage)
-        buildPopupItem(
-          label: isAndroid ? 'Share Anki package' : t.options_export_anki_package,
-          icon: Icons.ios_share,
-          action: appModel.exportAnkiPackage,
-        ),
+      buildPopupItem(
+        label: t.options_profiles,
+        icon: Icons.switch_account,
+        action: appModel.showProfilesMenu,
+      ),
+      buildPopupItem(
+        label: t.options_export_anki_package,
+        icon: Icons.ios_share,
+        action: appModel.exportAnkiPackage,
+      ),
       buildPopupItem(
         label: t.options_github,
         icon: Icons.code,

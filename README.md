@@ -97,7 +97,7 @@
 # 📱 Language learning in the palm of your hand
 **jidoujisho** is a video player, reading aid, dictionary and card creation toolkit with features specifically helpful for language learners.
 * 📖 Tap and drag selection of subtitles and paragraphs allows for **instant dictionary lookups**
-* 🃏 **Export flashcards to AnkiDroid**, complete with image and audio of the current context
+* 🃏 **Export flashcards as Anki packages**, complete with images and audio
 * 📺 **Watch videos or listen to audio with subtitles** from local device storage, YouTube or stream from a Jellyfin library or a direct URL
 * 📚 Read books anywhere and offline, via an **embedded, self-hosted ッツ Ebook Reader**
 * 🖼️ Read and mine manga pre-processed with **Mokuro**, and export or crop the current image
@@ -167,13 +167,11 @@ A primer on the basics of the application is as follows.
 * ↕️ **You may swipe vertically in the player to open the transcript** in the player, and pick a time or read subtitles
 * ↔️ **Swipe horizontally** in the player to repeat the current subtitle audio
 
-### 📲 Exporting to AnkiDroid
+### Exporting to Anki
 
-* 📤 You may also export the current context to an **AnkiDroid card, including the current image and audio**
-* ⚠️ **If AnkiDroid is not running in the background**, you will be prompted to install or launch it
-* 🗃 **The AnkiDroid deck you last export to will be remembered** for your next export
-* 📝 **You may edit the card fields** before exporting to AnkiDroid
-* ⚛️ **Customisation of the Anki export** is possible by creating your own export profile
+Edit the card in Card Creator, choose or create a deck, then tap **Queue Card**. On both Android and iOS, open **Show Menu → Export cards for Anki** to share the `.apkg` file, including media. Open the file in Anki to import it. Dismissing the share sheet keeps your cards queued.
+
+Japanese cards use Migaku's **Migaku Japanese Targeted Sentence** note type, with furigana, definitions, images and audio. With an OpenAI API key set, the sentence is translated for the Translation field. The package carries the exact note type from `yuuna/assets/anki/migaku_japanese_targeted_sentence.json`. If you've edited the note type in Anki, replace that asset with your edited `col.models` entry or import with **Update note types: If newer**. Other languages use *jidoujisho Kinomoto*.
 
 ### 🍎 iOS and iPhone Duo
 
@@ -182,9 +180,6 @@ This fork runs on iOS 15 and later and is built with Flutter 3.47 and Xcode 27.
 * 🗂️ **Files**: dictionaries, books and videos are picked with the system file picker, from anywhere in Files (iCloud Drive, Downloads, *On My iPhone › jidoujisho*). For **Mokuro**, pick the folder holding the volume's HTML file and its image folder; jidoujisho copies it into *On My iPhone › jidoujisho › Mokuro*, since the reader can only open files inside the app.
 * ↩️ **Leaving readers**: iOS has no back button. Use the back arrow in Mokuro's menu or the player's menu, or the exit button in ッツ Ebook Reader's header or book manager. ッツ and Mokuro keep reading positions between launches.
 * 🔍 **Zooming Mokuro manga** uses iOS's own pinch zoom, as in Safari: smooth at 120 Hz on ProMotion screens. Drag to pan while zoomed; the menu stays in place, and turning the page zooms back out. Taps on text still look up words while zoomed.
-* 📦 **Anki on a computer**: iOS has no AnkiDroid, so exporting a card queues it. To send the queue, pick **Export cards for Anki** from the home menu. It writes a `.apkg` (media included) to *Anki Exports* and opens the share sheet. AirDrop or save it to the computer, then open it in Anki to import. The deck button next to the deck list in the Card Creator adds a deck; Anki creates it on import, or adds to the deck of that name.
-  * Japanese cards use Migaku's **Migaku Japanese Targeted Sentence** note type, so they join an existing Migaku deck: the sentence with inline furigana (`食[た]べる`) and the target word in bold, the target word, definitions grouped by sense, the screenshot and audio. With an OpenAI API key set, the sentence is translated for the Translation field. The package carries an exact copy of Migaku's note type (`yuuna/assets/anki/migaku_japanese_targeted_sentence.json`), so importing never changes the note type in Anki, even with *Update note types: Always*. If you edit the note type in Anki, replace that file with the edited `col.models` entry, or set the import option to *If newer*.
-  * Cards for other languages use the standard *jidoujisho Kinomoto* note type.
 * 🤖 **Translate and Break down**: the dictionary pop-up in Mokuro and ッツ Ebook Reader has two buttons, as in Migaku. *Translate* translates the sentence of the lookup (in Mokuro, the whole speech bubble); *Break down* explains it word by word with readings, then its grammar and nuance. Both use the OpenAI API key, model and reasoning effort set with the key button of the ChatGPT source (default `gpt-6-luna`, low reasoning). The API key is stored in the iOS Keychain, on this device only.
 * 📖 **Two-page spreads**: on an unfolded iPhone Duo, or any window that is landscape and at least 600pt on its short side (iPads, Android tablets and foldables), Mokuro manga and ッツ Ebook Reader books show two pages side by side. Vertical books use right-to-left page order. Folding, unfolding and rotating switch between one and two pages on the fly. While the Duo is half-folded the gutter widens to the fold, so nothing lands in the crease.
 * 🕐 On the iPhone Duo the status bar, a column down the right edge of both displays, is hidden so pages use the full width.
@@ -195,8 +190,6 @@ This fork runs on iOS 15 and later and is built with Flutter 3.47 and Xcode 27.
 ### Android and BOOX Leaf2
 
 Android supports the same reader lookups and sentence assistance, native Mokuro zoom, saved reading positions, and live system appearance. For local Mokuro volumes, **Pick File → Import Directory** copies the HTML and images from Android Files; **Browse** opens locally accessible volumes in place.
-
-Direct **AnkiDroid** export remains the default. To export to desktop Anki instead, choose **Show Menu → Anki destination → Anki package (.apkg)**, queue cards, then choose **Share Anki package**. Japanese packages use the same Migaku note type as iOS.
 
 On Android devices with 2 GiB of RAM or less, jidoujisho limits the decoded image cache, downsizes media thumbnails, and skips background dictionary warm-up. The readers can be reopened from the saved position after Android terminates their WebView renderer.
 

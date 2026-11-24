@@ -87,10 +87,6 @@ android {
     compileSdk flutter.compileSdkVersion
     ndkVersion flutter.ndkVersion
 
-    buildFeatures {
-        buildConfig true
-    }
-
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
@@ -187,7 +183,6 @@ flutter {
 }
 
 dependencies {
-    implementation 'com.github.ankidroid:Anki-Android:2.17alpha14'
     constraints {
         implementation('org.videolan.android:libvlc-all:3.6.5') {
             because 'The older VLC preview requires a private libc++ symbol absent from the NDK runtime used by FFmpeg.'
