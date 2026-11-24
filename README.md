@@ -207,7 +207,9 @@ cd yuuna
 flutter build apk --split-per-abi --target-platform=android-arm,android-arm64
 ```
 
-The APKs are in `build/app/outputs/flutter-apk/`. Use `app-arm64-v8a-release.apk` on 64-bit ARM Android; use `app-armeabi-v7a-release.apk` on 32-bit ARM Android. Local builds use your debug signing key and can only update an installation signed with that same key.
+The APKs are in `build/app/outputs/flutter-apk/`. Use `app-arm64-v8a-release.apk` on 64-bit ARM Android; use `app-armeabi-v7a-release.apk` on 32-bit ARM Android.
+
+To sign with your own key, create the ignored `yuuna/android/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`. Use an absolute keystore path or one relative to `yuuna/android`. Without this file, builds use the debug signing key. Keep the keystore and its credentials backed up privately: Android can only update an installation signed with the same key.
 
 ### 🙌 User Tips
 

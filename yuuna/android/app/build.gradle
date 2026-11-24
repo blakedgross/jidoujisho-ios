@@ -70,6 +70,18 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     variant.sources.jniLibs.addGeneratedSourceDirectory(stageCppRuntime) { it.outputDirectory }
 }
 
+def releaseKeyFile = rootProject.file('key.properties')
+def releaseKey = new Properties()
+def hasReleaseKey = releaseKeyFile.exists()
+if (hasReleaseKey) {
+    releaseKeyFile.withInputStream { releaseKey.load(it) }
+    for (def property : ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']) {
+        if (!releaseKey.getProperty(property)) {
+            throw new GradleException("Missing ${property} in android/key.properties")
+        }
+    }
+}
+
 android {
     namespace 'app.arianneorpilla.yuuna'
     compileSdk flutter.compileSdkVersion
@@ -100,10 +112,21 @@ android {
         versionName flutterVersionName
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile rootProject.file(releaseKey.getProperty('storeFile'))
+                storePassword releaseKey.getProperty('storePassword')
+                keyAlias releaseKey.getProperty('keyAlias')
+                keyPassword releaseKey.getProperty('keyPassword')
+            }
+        }
+    }
+
     buildTypes {
       release {
          minifyEnabled true
-         signingConfig signingConfigs.debug
+         signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
       }
 
       debug {
