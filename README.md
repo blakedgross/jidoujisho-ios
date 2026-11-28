@@ -185,7 +185,17 @@ This fork runs on iOS 15 and later and is built with Flutter 3.47 and Xcode 27.
 * 🕐 On the iPhone Duo the status bar, a column down the right edge of both displays, is hidden so pages use the full width.
 * 🌗 **Appearance** follows the system Light/Dark setting, live. The theme button in the home menu overrides it; picking the theme that matches the system goes back to following it. Dark mode uses Apple's dark system colours.
 * 🔧 The bundled ッツ Ebook Reader is rebuilt from upstream commit `8d7115f` with jidoujisho's changes. Run `yuuna/tool/ttu-ebook-reader/build.sh` to regenerate `yuuna/assets/ttu-ebook-reader`.
-* 🛠️ Build: `cd yuuna && flutter build ios`. Open `ios/Runner.xcworkspace` in Xcode to sign and run on a device.
+
+Build the iOS app with Flutter 3.47.9, Xcode 27, and CocoaPods on `PATH`. Run the Flutter build before opening the workspace on a fresh checkout so it can generate the plugin packages and install the pods. For a device build, the signing team in `ios/Runner.xcworkspace` must have a profile that includes the device.
+
+```sh
+cd yuuna
+flutter build ios --release
+xcrun devicectl list devices
+read -r device_id  # Paste the identifier from the device list.
+xcrun devicectl device install app --device "$device_id" build/ios/iphoneos/Runner.app
+xcrun devicectl device process launch --device "$device_id" app.arianneorpilla.yuuna
+```
 
 ### Android and BOOX Leaf2
 
