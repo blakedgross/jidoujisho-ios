@@ -25,7 +25,7 @@ from aqt.qt import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
+    QCheckBox,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -36,13 +36,14 @@ from aqt.qt import (
 )
 
 from .awesome import synthesize, voices
-from .japanese import Target, download_forvo, lookup_target, speech_text
+from .forvo import ADDON_NAME, Downloader, available as forvo_available
+from .japanese import Target, lookup_target, speech_text
 from .package import CardNote, Enrichment, Package, load_package, write_package
 
 
 _TITLE = "Import jidoujisho package"
 _PACKAGE_FILTER = "Anki packages (*.apkg)"
-_NO_FORVO_KEY = "Missing — no Forvo API key supplied"
+_NO_FORVO = f"Missing — install or enable {ADDON_NAME}"
 _NO_VOICE = "Missing — no AwesomeTTS voice selected"
 _NO_AWESOME = "Missing — install or configure AwesomeTTS, then reopen this dialog"
 
@@ -58,7 +59,6 @@ class _NotePreview:
     note: CardNote
     target: Target
     sentence: str
-    word_audio: _Audio
 
 
 @dataclass(frozen=True)
@@ -67,25 +67,10 @@ class _Preview:
     notes: list[_NotePreview]
 
 
-def _recording(query: str, key: str) -> _Audio:
-    try:
-        data = download_forvo(query, key)
-    except ValueError as exc:
-        # Only the adapter's sanitized errors are intended for display. Never
-        # display a raw network exception: URLs may contain the session key.
-        return _Audio(f"Failed — {str(exc).replace(key, '[redacted]')}")
-    except Exception:
-        return _Audio("Failed — unexpected Forvo error")
-    if data:
-        return _Audio("Added — Forvo recording", data)
-    return _Audio("Missing — no matching Forvo recording")
-
-
-def _inspect(path: Path, key: str) -> _Preview:
+def _inspect(path: Path) -> _Preview:
     package = load_package(path)
     targets: dict[tuple[str, str], Target] = {}
     sentences: dict[str, str] = {}
-    recordings: dict[str, _Audio] = {}
     notes = []
     for note in package.notes:
         # An identical spelling can have a different reading in context.
@@ -95,18 +80,7 @@ def _inspect(path: Path, key: str) -> _Preview:
         target = targets[lookup]
         if note.sentence not in sentences:
             sentences[note.sentence] = speech_text(note.sentence)
-        query = target.forvo_query
-        if note.word_audio.strip():
-            result = _Audio("Kept existing audio")
-        elif not query:
-            result = _Audio("Missing — no unambiguous Forvo query")
-        elif not key:
-            result = _Audio(_NO_FORVO_KEY)
-        else:
-            if query not in recordings:
-                recordings[query] = _recording(query, key)
-            result = recordings[query]
-        notes.append(_NotePreview(note, target, sentences[note.sentence], result))
+        notes.append(_NotePreview(note, target, sentences[note.sentence]))
     return _Preview(package, notes)
 
 
@@ -129,6 +103,11 @@ class ImportDialog(QDialog):
         self._writing = False
         self._closed = False
         self._pending: deque[str] = deque()
+        self._forvo_queue: deque[str] = deque()
+        self._forvo_audio: dict[str, _Audio] = {}
+        self._forvo_total = 0
+        self._downloader: Downloader | None = None
+        self._has_forvo = forvo_available()
         self._sentences: dict[str, _Audio] = {}
         self._sentence_total = 0
         self._voice: dict | None = None
@@ -155,11 +134,12 @@ class ImportDialog(QDialog):
         source_row.addWidget(self.choose_button)
         form.addRow("Original package:", source_row)
 
-        self.forvo_key = QLineEdit()
-        self.forvo_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.forvo_key.setPlaceholderText("Optional; never saved")
-        self.forvo_key.textChanged.connect(self._inputs_changed)
-        form.addRow("Forvo API key:", self.forvo_key)
+        self.forvo_option = QCheckBox(f"Use {ADDON_NAME}")
+        self.forvo_option.setChecked(self._has_forvo)
+        self.forvo_option.toggled.connect(self._inputs_changed)
+        form.addRow("Word audio:", self.forvo_option)
+        if not self._has_forvo:
+            form.addRow(_label("Enable the Forvo downloader add-on and restart Anki to look up word audio."))
 
         self.voice_combo = QComboBox()
         self.voice_combo.addItem("Do not generate sentence audio")
@@ -217,13 +197,13 @@ class ImportDialog(QDialog):
     def _finish(self) -> None:
         self._closed = True
         gui_hooks.profile_will_close.remove(self.reject)
-        self.forvo_key.clear()
+        self._close_downloader()
         self._pending.clear()
 
     def _update_controls(self) -> None:
         ready = self._preview is not None and not self._busy
         self.choose_button.setEnabled(not self._busy)
-        self.forvo_key.setEnabled(not self._busy)
+        self.forvo_option.setEnabled(not self._busy and self._has_forvo)
         self.voice_combo.setEnabled(not self._busy and bool(self._voices))
         self.inspect_button.setEnabled(not self._busy and self.path is not None)
         self.save_button.setEnabled(ready)
@@ -236,6 +216,7 @@ class ImportDialog(QDialog):
         self._preview = None
         self._updates.clear()
         self._sentences.clear()
+        self._forvo_audio.clear()
         self.table.setRowCount(0)
         self.summary.clear()
         self.import_log.clear()
@@ -261,12 +242,12 @@ class ImportDialog(QDialog):
         if self.path is None or self._busy or self._closed:
             return
         self._inputs_changed()
-        path, key = self.path, self.forvo_key.text().strip()
+        path = self.path
         self._voice = self._voices.get(self.voice_combo.currentText()) if self.voice_combo.currentIndex() else None
         self._busy = True
-        self.status.setText("Inspecting package and looking up readings, pitch, and Forvo recordings…")
+        self.status.setText("Inspecting package and checking Kanjium pitch…")
         self._update_controls()
-        self.mw.taskman.run_in_background(lambda: _inspect(path, key), self._inspected, uses_collection=False)
+        self.mw.taskman.run_in_background(lambda: _inspect(path), self._inspected, uses_collection=False)
 
     def _inspected(self, future: Future[_Preview]) -> None:
         if self._closed:
@@ -278,6 +259,50 @@ class ImportDialog(QDialog):
             self.status.setText(f"Could not inspect package: {exc}")
             self._update_controls()
             return
+        if self.forvo_option.isChecked():
+            self._forvo_queue.extend(dict.fromkeys(
+                row.target.forvo_query for row in self._preview.notes
+                if row.target.forvo_query and not row.note.word_audio.strip()
+            ))
+        self._forvo_total = len(self._forvo_queue)
+        if self._forvo_queue:
+            self._downloader = Downloader(self)
+        self._lookup_next_word()
+
+    def _close_downloader(self) -> None:
+        if self._downloader is not None:
+            self._downloader.close()
+            self._downloader = None
+        self._forvo_queue.clear()
+
+    def _lookup_next_word(self) -> None:
+        if self._closed:
+            return
+        if not self._forvo_queue:
+            self._close_downloader()
+            self._start_sentence_audio()
+            return
+        assert self._downloader is not None
+        index = self._forvo_total - len(self._forvo_queue) + 1
+        query = self._forvo_queue.popleft()
+        self.status.setText(f"Looking up Forvo word {index} of {self._forvo_total}: {query}")
+
+        def complete(data: bytes | None, error: str | None) -> None:
+            if self._closed:
+                return
+            if error:
+                result = _Audio(f"Failed — {error}")
+            elif data:
+                result = _Audio("Added — Forvo recording", data)
+            else:
+                result = _Audio("Missing — no matching Forvo recording")
+            self._forvo_audio[query] = result
+            QTimer.singleShot(0, self._lookup_next_word)
+
+        self._downloader.lookup(query, complete)
+
+    def _start_sentence_audio(self) -> None:
+        assert self._preview is not None
 
         if self._voice is not None:
             self._pending.extend(dict.fromkeys(
@@ -321,6 +346,17 @@ class ImportDialog(QDialog):
         pitch_added = word_added = sentence_added = word_missing = sentence_missing = 0
         for index, row in enumerate(rows):
             note, target = row.note, row.target
+            query = target.forvo_query
+            if note.word_audio.strip():
+                word_audio = _Audio("Kept existing audio")
+            elif query is None:
+                word_audio = _Audio("Missing — no unambiguous Forvo query")
+            elif not self._has_forvo:
+                word_audio = _Audio(_NO_FORVO)
+            elif not self.forvo_option.isChecked():
+                word_audio = _Audio("Missing — word lookup turned off")
+            else:
+                word_audio = self._forvo_audio[query]
             if note.sentence_audio.strip():
                 sentence_audio = _Audio("Kept existing audio")
             elif not row.sentence:
@@ -330,16 +366,16 @@ class ImportDialog(QDialog):
             else:
                 sentence_audio = self._sentences[row.sentence]
             annotation = target.annotated if target.annotated and target.annotated != note.target else None
-            if annotation or row.word_audio.data or sentence_audio.data:
-                self._updates[note.id] = Enrichment(annotation, row.word_audio.data, sentence_audio.data)
+            if annotation or word_audio.data or sentence_audio.data:
+                self._updates[note.id] = Enrichment(annotation, word_audio.data, sentence_audio.data)
             pitch_added += int(annotation is not None)
-            word_added += int(row.word_audio.data is not None)
+            word_added += int(word_audio.data is not None)
             sentence_added += int(sentence_audio.data is not None)
-            word_missing += int(not note.word_audio.strip() and not row.word_audio.data)
+            word_missing += int(not note.word_audio.strip() and not word_audio.data)
             sentence_missing += int(not note.sentence_audio.strip() and not sentence_audio.data)
             values = (
                 target.word or note.target, target.reading or "—", target.status,
-                annotation or "Unchanged", row.word_audio.status, sentence_audio.status,
+                annotation or "Unchanged", word_audio.status, sentence_audio.status,
                 row.sentence or "—",
             )
             for column, value in enumerate(values):

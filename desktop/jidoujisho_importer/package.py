@@ -249,13 +249,14 @@ class _AudioFiles:
         if digest in self.added:
             return f"[sound:{self.added[digest]}]"
 
-        name = f"jidoujisho-{digest}.mp3"
+        extension = "ogg" if audio.startswith(b"OggS") else "mp3"
+        name = f"jidoujisho-{digest}.{extension}"
         suffix = 0
         while (number := self.original.get(_media_key(name))) is not None:
             if name == self.manifest[number] and self._matches(number, audio):
                 break
             suffix += 1
-            name = f"jidoujisho-{digest}-{suffix}.mp3"
+            name = f"jidoujisho-{digest}-{suffix}.{extension}"
         else:
             while str(self.next_number) in self.manifest:
                 self.next_number += 1

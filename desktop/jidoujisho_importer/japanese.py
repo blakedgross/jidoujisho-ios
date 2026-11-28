@@ -1,16 +1,12 @@
-"""Japanese text, exact-reading Kanjium pitch, and Forvo API recordings."""
+"""Japanese text and exact-reading Kanjium pitch."""
 
-import json
 import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
-from html import escape, unescape
+from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
 
 SMALL_KANA = frozenset('ぁぃぅぇぉゃゅょゎ')
 KANA = re.compile(r'[ぁ-ゖー]+')
@@ -139,47 +135,6 @@ def lookup_target(target: str, sentence: str) -> Target:
     annotated = f'{escape(word)}[{reading}{lemma};{pitch}]'
     numbers = ', '.join(map(str, drops))
     return Target(word, reading, annotated, f'Kanjium: {numbers}', query)
-
-
-def download_forvo(query: str, key: str) -> bytes | None:
-    """Look up Japanese recordings through the official API, not public pages."""
-    endpoint = (
-        f'https://apifree.forvo.com/key/{quote(key, safe="")}/format/json/'
-        f'action/word-pronunciations/word/{quote(query, safe="")}/'
-        'language/ja/order/rate-desc/limit/10'
-    )
-    try:
-        with urlopen(Request(endpoint, headers={'Accept': 'application/json'}), timeout=15) as response:
-            data = json.loads(response.read(512 * 1024))
-        items = data.get('items') if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            raise ValueError('Forvo did not return pronunciations. Check the API key and plan.')
-        for item in items:
-            if not isinstance(item, dict) or _word(unescape(str(item.get('word', '')))) != _word(query):
-                continue
-            url = item.get('pathmp3')
-            if not isinstance(url, str):
-                continue
-            if url.startswith('//'):
-                url = 'https:' + url
-            if url.startswith('http://'):
-                url = 'https://' + url[len('http://'):]
-            parsed = urlsplit(url)
-            if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.forvo.com'):
-                continue
-            with urlopen(url, timeout=15) as response:
-                raw = response.read(8 * 1024 * 1024 + 1)
-            if len(raw) <= 8 * 1024 * 1024 and _is_mp3(raw):
-                return raw
-            raise ValueError('Forvo returned an invalid or oversized MP3.')
-        return None
-    except HTTPError as error:
-        raise ValueError(f'Forvo returned HTTP {error.code}. Check the API key, plan, or quota.') from None
-    except (URLError, TimeoutError):
-        raise ValueError('Could not connect to Forvo.') from None
-    except (json.JSONDecodeError, UnicodeError):
-        raise ValueError('Forvo returned an invalid response.') from None
-
 
 def _is_mp3(raw):
     return len(raw) > 128 and (raw.startswith(b'ID3') or (raw[0] == 0xff and raw[1] & 0xe0 == 0xe0))
