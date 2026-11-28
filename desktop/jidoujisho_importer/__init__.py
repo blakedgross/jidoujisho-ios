@@ -37,7 +37,7 @@ from aqt.qt import (
 
 from .awesome import synthesize, voices
 from .forvo import ADDON_NAME, Downloader, available as forvo_available
-from .japanese import Target, lookup_target, speech_text
+from .japanese import Target, annotate_sentence, lookup_target, speech_text
 from .package import CardNote, Enrichment, Package, load_package, write_package
 
 
@@ -59,6 +59,7 @@ class _NotePreview:
     note: CardNote
     target: Target
     sentence: str
+    pitched_sentence: str
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ class _Preview:
 def _inspect(path: Path) -> _Preview:
     package = load_package(path)
     targets: dict[tuple[str, str], Target] = {}
-    sentences: dict[str, str] = {}
+    sentences: dict[str, tuple[str, str]] = {}
     notes = []
     for note in package.notes:
         # An identical spelling can have a different reading in context.
@@ -79,8 +80,8 @@ def _inspect(path: Path) -> _Preview:
             targets[lookup] = lookup_target(*lookup)
         target = targets[lookup]
         if note.sentence not in sentences:
-            sentences[note.sentence] = speech_text(note.sentence)
-        notes.append(_NotePreview(note, target, sentences[note.sentence]))
+            sentences[note.sentence] = (speech_text(note.sentence), annotate_sentence(note.sentence))
+        notes.append(_NotePreview(note, target, *sentences[note.sentence]))
     return _Preview(package, notes)
 
 
@@ -155,7 +156,7 @@ class ImportDialog(QDialog):
         self.import_log = _label()
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["Word", "Reading", "Pitch / review", "Target field", "Word audio", "Sentence audio", "Sentence"]
+            ["Word", "Reading", "Pitch / review", "Target field", "Word audio", "Sentence audio", "Sentence (Migaku syntax)"]
         )
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -344,6 +345,7 @@ class ImportDialog(QDialog):
         rows = self._preview.notes
         self.table.setRowCount(len(rows))
         pitch_added = word_added = sentence_added = word_missing = sentence_missing = 0
+        pitched_sentences = 0
         for index, row in enumerate(rows):
             note, target = row.note, row.target
             query = target.forvo_query
@@ -366,8 +368,12 @@ class ImportDialog(QDialog):
             else:
                 sentence_audio = self._sentences[row.sentence]
             annotation = target.annotated if target.annotated and target.annotated != note.target else None
-            if annotation or word_audio.data or sentence_audio.data:
-                self._updates[note.id] = Enrichment(annotation, word_audio.data, sentence_audio.data)
+            pitched = row.pitched_sentence if row.pitched_sentence != note.sentence else None
+            if annotation or pitched or word_audio.data or sentence_audio.data:
+                self._updates[note.id] = Enrichment(
+                    target=annotation, word_audio=word_audio.data, sentence_audio=sentence_audio.data, sentence=pitched,
+                )
+            pitched_sentences += int(pitched is not None)
             pitch_added += int(annotation is not None)
             word_added += int(word_audio.data is not None)
             sentence_added += int(sentence_audio.data is not None)
@@ -376,7 +382,7 @@ class ImportDialog(QDialog):
             values = (
                 target.word or note.target, target.reading or "—", target.status,
                 annotation or "Unchanged", word_audio.status, sentence_audio.status,
-                row.sentence or "—",
+                row.pitched_sentence or "—",
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -387,7 +393,7 @@ class ImportDialog(QDialog):
             self.table.setColumnWidth(column, min(260, self.table.columnWidth(column)))
         self.table.resizeRowsToContents()
         self.summary.setText(
-            f"{len(rows)} notes; {pitch_added} target fields enriched. "
+            f"{len(rows)} notes; pitch updated in {pitch_added} target fields and {pitched_sentences} sentence fields. "
             f"Word audio: {word_added} added, {word_missing} still missing. "
             f"Sentence audio: {sentence_added} added, {sentence_missing} still missing."
         )

@@ -54,6 +54,7 @@ class Enrichment:
     target: str | None = None
     word_audio: bytes | None = None
     sentence_audio: bytes | None = None
+    sentence: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +184,7 @@ def _schema(connection: sqlite3.Connection) -> int:
     return sort_field
 
 
-def _note_rows(connection: sqlite3.Connection) -> Iterator[tuple[int, list[str], str | int | float]]:
+def _note_rows(connection: sqlite3.Connection) -> Iterator[tuple[int, list[str], str | int | float, int]]:
     previous_id = 0
     guids = set()
     for note_id, guid, mid, raw, sfld, csum in connection.execute(
@@ -203,7 +204,7 @@ def _note_rows(connection: sqlite3.Connection) -> Iterator[tuple[int, list[str],
             raise ValueError(f"Unexpected field count in note {note_id}")
         previous_id = note_id
         guids.add(guid)
-        yield note_id, fields, sfld
+        yield note_id, fields, sfld, csum
 
 
 def _same_source(stream: BinaryIO, package: Package) -> None:
@@ -226,7 +227,7 @@ def load_package(path: Path) -> Package:
             _schema(connection)
             notes = [
                 CardNote(note_id, fields[_SENTENCE], fields[_TARGET], fields[_WORD_AUDIO], fields[_SENTENCE_AUDIO])
-                for note_id, fields, _ in _note_rows(connection)
+                for note_id, fields, _, _ in _note_rows(connection)
             ]
         package = Package(notes, source, signature)
         _same_source(stream, package)
@@ -281,39 +282,40 @@ class _AudioFiles:
 def _apply_updates(
     connection: sqlite3.Connection, updates: dict[int, Enrichment], audio: _AudioFiles
 ) -> None:
+    from anki.utils import field_checksum, strip_html_media
+
     sort_field = _schema(connection)
     remaining = set(updates)
     # Collect only changes, then update after the scan so the cursor never
     # iterates over the table it is modifying.
     changes = []
-    for note_id, fields, sfld in _note_rows(connection):
+    for note_id, fields, sfld, csum in _note_rows(connection):
         if note_id not in remaining:
             continue
         remaining.remove(note_id)
         update = updates[note_id]
         previous_sort = fields[sort_field]
         changed = False
-        if update.target is not None and update.target != fields[_TARGET]:
-            if not isinstance(update.target, str) or _SEP in update.target or "\x00" in update.target:
-                raise ValueError(f"Invalid enriched target in note {note_id}")
-            fields[_TARGET] = update.target
-            changed = True
+        for index, field in ((_TARGET, update.target), (_SENTENCE, update.sentence)):
+            if field is not None and field != fields[index]:
+                if not isinstance(field, str) or _SEP in field or "\x00" in field:
+                    raise ValueError(f"Invalid enriched field in note {note_id}")
+                fields[index] = field
+                changed = True
+                if index == _SENTENCE:
+                    csum = field_checksum(field)
         for index, recording in ((_WORD_AUDIO, update.word_audio), (_SENTENCE_AUDIO, update.sentence_audio)):
             if recording is not None and not fields[index].strip():
                 fields[index] = audio.sound_tag(recording)
                 changed = True
         if changed:
-            # The first field (the checksum input) is never edited. Keep the
-            # original sort cache as well unless its input actually changed.
             if fields[sort_field] != previous_sort:
-                from anki.utils import stripHTMLMedia
-
-                sfld = stripHTMLMedia(fields[sort_field])
-            changes.append((_SEP.join(fields), sfld, note_id))
+                sfld = strip_html_media(fields[sort_field])
+            changes.append((_SEP.join(fields), sfld, csum, note_id))
     if remaining:
         raise ValueError(f"Updates refer to unknown notes: {sorted(remaining)}")
     with connection:
-        connection.executemany("UPDATE notes SET flds=?, sfld=? WHERE id=?", changes)
+        connection.executemany("UPDATE notes SET flds=?, sfld=?, csum=? WHERE id=?", changes)
 
 
 def _protect_source(destination: Path, package: Package) -> None:

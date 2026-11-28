@@ -14,6 +14,12 @@ RUBY = re.compile(r'([^\s{}\[\]]*?)\[([^\[\]]*)\]([^\s{}\[\]]*)\Z')
 BRACKETS = re.compile(r'\[[^\[\]]*\]')
 BOLD = re.compile(r'<(b|strong)\b[^>]*>(.*?)</\1\s*>', re.I | re.S)
 JAPANESE = r'[\u3040-\u30ff\u3400-\u9fff々〆〇]'
+SENTENCE_PART = re.compile(
+    r"""(<!--[\s\S]*?-->|</?[A-Za-z](?:[^"'<>]|"[^"]*"|'[^']*')*>|\{[^{}]*\}|&[\w#]+;)|([^\s<>{}&]+)"""
+)
+PARTICLES = ('には', 'では', 'にも', 'から', 'まで', 'より', 'だけ',
+             'が', 'に', 'の', 'は', 'を', 'へ', 'で', 'と', 'も', 'や', 'よ', 'ね', 'ぞ', 'さ', 'か')
+ATTACHED_PARTICLES = (*PARTICLES, 'っ')
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,65 @@ def _migaku_pitch(drop, morae):
     return 'o' if drop == morae else f'n{drop}'
 
 
+def _accent(readings, reading):
+    morae = sum(kana not in SMALL_KANA for kana in reading)
+    drops = [n for n in readings.get(reading, ()) if 0 <= n <= morae]
+    return ','.join(_migaku_pitch(n, morae) for n in drops), drops
+
+
+def _annotation(word, reading, pitch, original=''):
+    _, separator, lemma = original.split(';', 1)[0].partition(',')
+    return f'{escape(word)}[{reading}{separator}{escape(lemma)};{pitch}]'
+
+
+def annotate_sentence(sentence: str) -> str:
+    """Add lexical pitch to existing Migaku tokens, not sentence intonation."""
+    dictionary = _pitches()
+
+    def annotate(part):
+        token = part[2]
+        if token is None:
+            return part[0]
+        ruby = RUBY.fullmatch(token)
+        if ruby is None:
+            reading = _kana(token)
+            # Standalone particles don't have the accent of their homophones.
+            if len(reading) < 2 or reading in PARTICLES or not KANA.fullmatch(reading):
+                return token
+            pitch, _ = _accent(dictionary.get(_word(token), {}), reading)
+            return _annotation(token, '', pitch) if pitch else token
+
+        prefix, original, suffix = ruby.groups()
+        base_reading = original.split(';', 1)[0].split(',', 1)[0]
+        # Previously generated kana-only tokens omit ruby but have a reading.
+        if not base_reading:
+            base_reading = prefix
+        reading = _kana(base_reading + suffix)
+        if not KANA.fullmatch(reading):
+            return token
+        pitch, _ = _accent(dictionary.get(_word(prefix + suffix), {}), reading)
+        if pitch:
+            ruby_reading = reading if original.split(';', 1)[0] or suffix else ''
+            return _annotation(prefix + suffix, ruby_reading, pitch, original)
+        if ';' in original:
+            return token
+        # The exporter can attach a particle to a ruby token. Match the
+        # longest attested surface and keep the unaccented particle separate.
+        # Never transfer a dictionary form's pitch onto a conjugated word.
+        for particle in ATTACHED_PARTICLES:
+            if not suffix.endswith(particle):
+                continue
+            stem = suffix[:-len(particle)]
+            surface = prefix + stem
+            reading = _kana(base_reading + stem)
+            pitch, _ = _accent(dictionary.get(_word(surface), {}), reading)
+            if pitch:
+                return f'{_annotation(surface, reading, pitch, original)} {particle}'
+        return token
+
+    return SENTENCE_PART.sub(annotate, sentence)
+
+
 def lookup_target(target: str, sentence: str) -> Target:
     word, reading, match = _split_target(target)
     if not word or not KANA.fullmatch(reading):
@@ -120,19 +185,10 @@ def lookup_target(target: str, sentence: str) -> Target:
     # same accent as the target, and a homograph must never inherit its pitch.
     readings = _pitches().get(word, {})
     query = word if set(readings) == {reading} else reading
-    morae = sum(kana not in SMALL_KANA for kana in reading)
-    drops = [n for n in readings.get(reading, ()) if 0 <= n <= morae]
-    if not drops:
+    pitch, drops = _accent(readings, reading)
+    if not pitch:
         return Target(word, reading, None, 'No exact Kanjium pitch for this reading', query)
-    pitch = ','.join(_migaku_pitch(n, morae) for n in drops)
-    lemma = ''
-    if match:
-        _, annotation, _ = match.groups()
-        _, separator, lemma = annotation.split(';', 1)[0].partition(',')
-        lemma = separator + escape(lemma)
-    # Include okurigana in the graph; Migaku distributes the full reading
-    # against the full spelling instead of graphing just the kanji prefix.
-    annotated = f'{escape(word)}[{reading}{lemma};{pitch}]'
+    annotated = _annotation(word, reading, pitch, match[2] if match else '')
     numbers = ', '.join(map(str, drops))
     return Target(word, reading, annotated, f'Kanjium: {numbers}', query)
 

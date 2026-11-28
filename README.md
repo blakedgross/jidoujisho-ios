@@ -177,7 +177,7 @@ Japanese cards use Migaku's **Migaku Japanese Targeted Sentence** note type, wit
 
 Install the `.ankiaddon` in **Tools → Add-ons → Install from file**, restart Anki, and open **Tools → Import jidoujisho package**. Select an exported Migaku `.apkg` and choose a Japanese AwesomeTTS voice. For word audio, enable [Forvo Pronunciation Downloader (Fixed by Shige)](https://ankiweb.net/shared/info/1784714388). The importer uses that add-on to look up Japanese recordings without an API key. Selecting an online AwesomeTTS voice sends sentence text to that provider; macOS voices run locally.
 
-**Inspect and Enrich** previews the audio and exact-reading Kanjium pitch accents. Review any reading conflicts or unavailable recordings before importing. Save a new `.apkg` or import directly without changing existing notes or note types; the original package is never overwritten.
+**Inspect and Enrich** previews audio and reading-matched Kanjium pitch accents in both the target word and the sentence. Migaku shows sentence pitch on the answer side. Inflected forms without an exact match keep their existing reading without a guessed accent. Review any reading conflicts or unavailable recordings before importing. Save a new `.apkg` or import directly without changing existing notes or note types; the original package is never overwritten.
 
 Build the add-on with `python3 desktop/build_addon.py ~/Downloads/jidoujisho-desktop-importer.ankiaddon`.
 
