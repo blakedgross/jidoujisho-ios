@@ -173,6 +173,14 @@ Edit the card in Card Creator, choose or create a deck, then tap **Queue Card**.
 
 Japanese cards use Migaku's **Migaku Japanese Targeted Sentence** note type, with furigana, definitions, images and audio. With an OpenAI API key set, the sentence is translated for the Translation field. The package carries the exact note type from `yuuna/assets/anki/migaku_japanese_targeted_sentence.json`. If you've edited the note type in Anki, replace that asset with your edited `col.models` entry or import with **Update note types: If newer**. Other languages use *jidoujisho Kinomoto*.
 
+#### Enrich Japanese cards on Anki Desktop
+
+Install the `.ankiaddon` in **Tools → Add-ons → Install from file**, restart Anki, and open **Tools → Import jidoujisho package**. Select an exported Migaku `.apkg`, choose a Japanese AwesomeTTS voice, and enter a [Forvo API key](https://api.forvo.com/) for word recordings. The key is not saved. Selecting an online voice sends sentence text to that provider; macOS voices run locally.
+
+**Inspect and Enrich** previews the audio and exact-reading Kanjium pitch accents. Review any reading conflicts before importing. Save a new `.apkg` or import directly without changing existing notes or note types; the original package is never overwritten. Without a Forvo key, word audio stays blank.
+
+Build the add-on with `python3 desktop/build_addon.py ~/Downloads/jidoujisho-desktop-importer.ankiaddon`.
+
 ### 🍎 iOS and iPhone Duo
 
 This fork runs on iOS 15 and later and is built with Flutter 3.47 and Xcode 27.

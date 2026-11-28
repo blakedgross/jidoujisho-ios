@@ -1,0 +1,8 @@
+Japanese pitch accent data: Kanjium, by Uros O.
+https://github.com/mifunetoshiro/kanjium
+
+The pitch accent notation and other additions to EDICT were provided by
+Uros O. through his free database. This add-on includes the unmodified
+Kanjium accents.txt also shipped with Chisa. Kanjium is distributed under
+Creative Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
