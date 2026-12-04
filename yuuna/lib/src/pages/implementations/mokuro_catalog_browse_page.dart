@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,8 @@ import 'package:yuuna/creator.dart';
 import 'package:yuuna/media.dart';
 import 'package:yuuna/pages.dart';
 import 'package:yuuna/utils.dart';
+import 'package:yuuna/src/utils/misc/mokuro_archive_web_scope.dart';
+import 'package:yuuna/src/utils/misc/mokuro_progress_sync.dart';
 
 /// The page for browsing a catalog until a volume is opened.
 class MokuroCatalogBrowsePage extends BaseSourcePage {
@@ -41,6 +44,10 @@ class _MokuroCatalogBrowsePageState
 
   late InAppWebViewController _controller;
   MediaItem? _mediaItem;
+  String? _driveVolume;
+  int? _driveDisplayedPage;
+  bool _pullingDriveProgress = false;
+  bool _applyingDrivePage = false;
 
   ReaderMokuroSource get mediaSource => ReaderMokuroSource.instance;
 
@@ -83,6 +90,11 @@ class _MokuroCatalogBrowsePageState
     if (state == AppLifecycleState.resumed) {
       FocusScope.of(context).unfocus();
       _focusNode.requestFocus();
+      if (_driveVolume != null) {
+        unawaited(_refreshDriveProgress());
+      }
+    } else if (state == AppLifecycleState.inactive && _driveVolume != null) {
+      unawaited(_saveProgressOnExit());
     }
   }
 
@@ -346,23 +358,38 @@ class _MokuroCatalogBrowsePageState
       );
     }
 
+    final volume = widget.catalog?.url ?? widget.item!.mediaIdentifier;
+    final uri = Uri.tryParse(volume);
+    final archiveScope = uri == null
+        ? null
+        : MokuroArchiveWebScope.forVolume(uri, appModel.sharedDocumentsDirectory);
+    final settings = InAppWebViewSettings(
+      verticalScrollBarEnabled: false,
+      horizontalScrollBarEnabled: false,
+      initialScale: Platform.isAndroid && widget.catalog == null
+          ? 0
+          : MediaQuery.of(context).size.width ~/ 1.5,
+      maximumZoomScale: 8,
+    );
+    archiveScope?.configure(settings);
     return InAppWebView(
-      initialSettings: InAppWebViewSettings(
-        verticalScrollBarEnabled: false,
-        horizontalScrollBarEnabled: false,
-        initialScale: Platform.isAndroid && widget.catalog == null
-            ? 0
-            : MediaQuery.of(context).size.width ~/ 1.5,
-        /// See [nativeZoomJs].
-        maximumZoomScale: 8,
-      ),
-      initialUrlRequest: URLRequest(
-          url: WebUri(widget.catalog?.url ?? widget.item!.mediaIdentifier)),
+      initialSettings: settings,
+      initialUrlRequest: URLRequest(url: WebUri(volume)),
+      shouldOverrideUrlLoading: archiveScope?.navigationPolicy,
       contextMenu: contextMenu,
       onConsoleMessage: onConsoleMessage,
       onWebViewCreated: (controller) {
         _controller = controller;
         _controllerInitialised = true;
+        controller.addJavaScriptHandler(
+          handlerName: 'saveMokuroCoverPreference',
+          callback: (arguments) async {
+            final checked = arguments.isEmpty ? null : arguments.first;
+            if (mounted && _appliedSpread != null && checked is bool) {
+              await mediaSource.setFirstPageIsCover(checked);
+            }
+          },
+        );
         if (Platform.isAndroid) {
           controller.addJavaScriptHandler(
             handlerName: 'resetMokuroZoom',
@@ -438,11 +465,10 @@ class _MokuroCatalogBrowsePageState
             await controller.evaluateJavascript(source: javascriptToExecute);
             await controller.evaluateJavascript(source: exitButtonJs);
 
-            await restorePosition();
-
-            await updateSpread();
+            await updateSpread(initialPosition: _mediaItem!.position);
 
             await controller.evaluateJavascript(source: nativeZoomJs);
+            unawaited(_startDriveProgress(archiveScope));
 
             Future.delayed(const Duration(milliseconds: 300), () {
               if (_controllerInitialised && mounted) {
@@ -542,16 +568,18 @@ class _MokuroCatalogBrowsePageState
     }
   }
 
-  var turnPage = updatePage;
-  updatePage = function (index) {
-    var oldPage = state.page_idx;
-    var oldSecondPage = state.page2_idx;
-    turnPage(index);
+  window.jidoujishoAfterUpdatePage = function (oldPage, oldSecondPage, layoutOnly) {
+    if (!layoutOnly && oldPage !== state.page_idx &&
+        window.jidoujishoDriveRevision !== undefined &&
+        !window.jidoujishoApplyingDrivePage) {
+      ++window.jidoujishoDriveRevision;
+      if (!android) saveHandler();
+    }
     if (android) {
       if (oldPage === state.page_idx && oldSecondPage === state.page2_idx) {
         return;
       }
-      saveHandler();
+      if (!layoutOnly) saveHandler();
       if (!resetting && window.visualViewport && visualViewport.scale > 1.01) {
         resetting = true;
         var finish = function () {
@@ -591,21 +619,96 @@ class _MokuroCatalogBrowsePageState
   @override
   String get assistantSentence => _bubbleText;
 
-  /// Opens the page saved to the media item. Mokuro keeps its own page in
-  /// local storage under the file's path, which does not survive on iOS:
-  /// the path holds the app's data container, which iOS moves on every app
-  /// update, so the volume would reopen at the first page.
-  Future<void> restorePosition() async {
-    int position = _mediaItem!.position;
-    if (position <= 0) {
+  Future<void> _startDriveProgress(MokuroArchiveWebScope? scope) async {
+    final item = _mediaItem;
+    if (scope == null || item == null || mediaSource.driveProgressAccountId == null) {
       return;
     }
-
-    await _controller.evaluateJavascript(source: '''
-if (state.page_idx !== $position && state.page2_idx !== $position) {
-  updatePage($position);
-}
+    try {
+      final fingerprint = await mokuroVolumeFingerprint(
+          File.fromUri(Uri.parse(item.mediaIdentifier).removeFragment()));
+      if (!mounted || !_controllerInitialised) {
+        return;
+      }
+      final page = await _controller.evaluateJavascript(source: '''
+window.jidoujishoDriveRevision = 0;
+window.jidoujishoProgress.page_idx;
 ''');
+      if (!mounted || page is! num || page < 0) {
+        return;
+      }
+      _driveDisplayedPage = page.toInt();
+      _driveVolume = fingerprint;
+      await _refreshDriveProgress(seed: true);
+    } catch (_) {
+      debugPrint('Could not open cloud progress for this Mokuro volume.');
+    }
+  }
+
+  Future<void> _refreshDriveProgress({bool seed = false}) async {
+    final account = mediaSource.driveProgressAccountId;
+    final volume = _driveVolume;
+    final item = _mediaItem;
+    if (_pullingDriveProgress || account == null || volume == null ||
+        item == null || !_controllerInitialised) {
+      return;
+    }
+    _pullingDriveProgress = true;
+    try {
+      final revision = await _controller.evaluateJavascript(
+          source: 'window.jidoujishoDriveRevision;');
+      if (revision is! num || !mounted) {
+        return;
+      }
+      final sync = mediaSource.driveProgress;
+      final cached = sync.local(account, volume);
+      if (seed && cached != null) {
+        await _applyDrivePage(cached.page, revision.toInt(), account);
+      }
+      final bookmark = await sync.refresh(account, volume,
+          initialPage: seed && item.position > 0 ? item.position : null);
+      if (bookmark != null) {
+        // The reader's own page turns win over a late cloud response.
+        await _applyDrivePage(bookmark.page, revision.toInt(), account);
+      }
+    } catch (_) {
+      debugPrint('Could not refresh Mokuro progress; continuing from this device.');
+    } finally {
+      _pullingDriveProgress = false;
+      mediaSource.flushDriveProgress(immediate: true);
+    }
+  }
+
+  Future<void> _applyDrivePage(int page, int expectedRevision, String account) async {
+    final item = _mediaItem;
+    if (!mounted || !_controllerInitialised || item == null ||
+        mediaSource.driveProgressAccountId != account || page >= item.duration ||
+        page == _driveDisplayedPage) {
+      return;
+    }
+    _applyingDrivePage = true;
+    try {
+      final actual = await _controller.evaluateJavascript(source: '''
+(function () {
+  if (window.jidoujishoDriveRevision !== $expectedRevision) return null;
+  window.jidoujishoApplyingDrivePage = true;
+  try {
+    if (state.page_idx !== $page && state.page2_idx !== $page) updatePage($page);
+    window.jidoujishoProgress = { page_idx: $page, page2_idx: -1 };
+    return $page;
+  } finally {
+    window.jidoujishoApplyingDrivePage = false;
+  }
+})();
+''');
+      if (mounted && actual is num) {
+        _driveDisplayedPage = actual.toInt();
+        item.position = page;
+        appModel.updateMediaItem(item);
+      }
+    } finally {
+      _applyingDrivePage = false;
+    }
   }
 
   Future<void> injectDarkTheme() async {
@@ -674,7 +777,9 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
     /// or two pages once the volume has loaded.
     (bool, double) spread =
         (ReaderSpread.of(context), ReaderSpread.foldGutterOf(context));
-    if (_controllerInitialised && _firstLoadFlag && spread != _appliedSpread) {
+    if (_controllerInitialised &&
+        _appliedSpread != null &&
+        spread != _appliedSpread) {
       WidgetsBinding.instance.addPostFrameCallback((_) => updateSpread());
     }
 
@@ -748,8 +853,11 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
   }
 
   @override
-  Future<void> onSourcePagePop() async {
+  Future<void> onSourcePagePop() => _saveProgressOnExit();
+
+  Future<void> _saveProgressOnExit() async {
     await saveMediaItem();
+    mediaSource.flushDriveProgress(immediate: true);
   }
 
   Future<void> selectTextOnwards({
@@ -775,9 +883,18 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
     if (!_controllerInitialised || _mediaItem == null) {
       return;
     }
+    final account = mediaSource.driveProgressAccountId;
+    final volume = _driveVolume;
+    final syncing = account != null && volume != null;
+    if (syncing && _applyingDrivePage) {
+      return;
+    }
     try {
-      String dataJson = await _controller.evaluateJavascript(
-          source: 'localStorage.getItem(storageKey);');
+      final dataJson = await _controller.evaluateJavascript(
+          source: 'JSON.stringify(window.jidoujishoProgress);');
+      if (!mounted || _applyingDrivePage || dataJson is! String) {
+        return;
+      }
       Map<String, dynamic> data = jsonDecode(dataJson);
 
       int page2Idx = int.tryParse(data['page2_idx'].toString()) ?? -1;
@@ -785,13 +902,29 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
 
       /// Saved every few seconds; the database is only written when the
       /// page changed.
-      int position = page2Idx != -1 ? page2Idx : pageIdx;
+      int position = syncing || page2Idx == -1 ? pageIdx : page2Idx;
       if (position != -1 && position != _mediaItem!.position) {
         _mediaItem!.position = position;
         appModel.updateMediaItem(_mediaItem!);
       }
+      if (syncing && position >= 0 && position < _mediaItem!.duration &&
+          position != _driveDisplayedPage) {
+        final previous = _driveDisplayedPage;
+        _driveDisplayedPage = position;
+        try {
+          await mediaSource.driveProgress.record(account, volume, position);
+        } catch (_) {
+          if (_driveDisplayedPage == position) {
+            _driveDisplayedPage = previous;
+          }
+          rethrow;
+        }
+      }
+      if (syncing) {
+        mediaSource.flushDriveProgress();
+      }
     } catch (e) {
-      debugPrint('Invalid data in local storage.');
+      debugPrint('Could not save the Mokuro page position.');
     }
   }
 
@@ -813,8 +946,7 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
       }
       return;
     }
-    if (Platform.isAndroid &&
-        message.message == '{"jidoujisho-message-type":"save"}') {
+    if (message.message == '{"jidoujisho-message-type":"save"}') {
       saveMediaItem();
       return;
     }
@@ -837,9 +969,6 @@ document.getElementById('pageIdxDisplay').style.color = 'white';
     }
 
     switch (messageJson['jidoujisho-message-type']) {
-      case 'save':
-        saveMediaItem();
-        break;
       case 'lookup':
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
@@ -1028,7 +1157,7 @@ backgroundStyle.substring(5, backgroundStyle.length - 2);
   /// Show two pages side by side on wide windows (see [ReaderSpread]) and
   /// one page otherwise. While a fold runs down the middle, the gap between
   /// the pages is widened to its width so no artwork falls into the crease.
-  Future<void> updateSpread() async {
+  Future<void> updateSpread({int? initialPosition}) async {
     if (!mounted || !_controllerInitialised) {
       return;
     }
@@ -1040,17 +1169,72 @@ backgroundStyle.substring(5, backgroundStyle.length - 2);
     /// applied now and again on the page's next resize, when fitting to the
     /// screen sees the new size. The gap is set in page units, which the
     /// pan-zoom transform scales; a few rounds of fitting converge on a gap
-    /// of [gutter] screen points.
+    final install = initialPosition == null
+        ? ''
+        : '($_installMokuroLayoutJs)($initialPosition, ${mediaSource.firstPageIsCover});';
     await _controller.evaluateJavascript(source: '''
 window.jidoujishoSpread = { single: ${!spread}, gutter: $gutter };
-if (!window.jidoujishoApplySpread) {
+$install
+window.jidoujishoApplySpread();
+''');
+  }
+
+  // The legacy Mokuro overlay uses menuHasCover and state.hasCover. Set
+  // both before fitting the first spread, without triggering a menu event.
+  static const _installMokuroLayoutJs = r'''
+function (position, hasCover) {
+  const cover = document.getElementById('menuHasCover');
+  if (cover) {
+    if (hasCover !== null) {
+      state.hasCover = cover.checked = hasCover;
+    }
+    const saveCover = function () {
+      window.flutter_inappwebview.callHandler('saveMokuroCoverPreference', cover.checked);
+    };
+    cover.addEventListener('change', saveCover);
+    const reset = document.getElementById('menuReset');
+    if (reset) reset.addEventListener('click', saveCover);
+  }
+
+  // Keep the bookmark independent of which page starts the displayed pair.
+  // Regrouping pages must not look like a page turn to history or Drive.
+  window.jidoujishoProgress = position > 0
+      ? { page_idx: position, page2_idx: -1 }
+      : { page_idx: state.page_idx, page2_idx: state.page2_idx };
+  let lastCover = state.hasCover;
+  let lastSingle = state.singlePageView;
+  let lastState = state;
+  let applyingSpread = false;
+  const turnPage = updatePage;
+  updatePage = function (index) {
+    const oldPage = state.page_idx;
+    const oldSecondPage = state.page2_idx;
+    const layoutOnly = applyingSpread || lastState !== state ||
+        lastCover !== state.hasCover || lastSingle !== state.singlePageView;
+    lastCover = state.hasCover;
+    lastSingle = state.singlePageView;
+    lastState = state;
+    turnPage(layoutOnly ? window.jidoujishoProgress.page_idx : index);
+    if (!layoutOnly && (oldPage !== state.page_idx || oldSecondPage !== state.page2_idx)) {
+      window.jidoujishoProgress.page_idx = state.page_idx;
+      window.jidoujishoProgress.page2_idx = state.page2_idx;
+    }
+    if (window.jidoujishoAfterUpdatePage) {
+      window.jidoujishoAfterUpdatePage(oldPage, oldSecondPage, layoutOnly);
+    }
+  };
+
   window.jidoujishoApplySpread = function () {
     const spread = window.jidoujishoSpread;
     state.singlePageView = spread.single;
     menuDoublePageView.checked = !spread.single;
     pc.style.columnGap = '0px';
-    saveState();
-    updatePage(state.page_idx);
+    applyingSpread = true;
+    try {
+      updatePage(window.jidoujishoProgress.page_idx);
+    } finally {
+      applyingSpread = false;
+    }
     if (spread.gutter > 0 && state.page2_idx >= 0) {
       for (let i = 0; i < 3; i++) {
         pc.style.columnGap = (spread.gutter / pz.getTransform().scale) + 'px';
@@ -1062,9 +1246,7 @@ if (!window.jidoujishoApplySpread) {
     setTimeout(window.jidoujishoApplySpread, 100);
   });
 }
-window.jidoujishoApplySpread();
-''');
-  }
+''';
 
   /// This is executed upon page load and change.
   /// More accurate readability courtesy of

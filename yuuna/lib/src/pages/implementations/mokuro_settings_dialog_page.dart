@@ -15,6 +15,7 @@ class MokuroSettingsDialogPage extends BasePage {
 
 class _MokuroSettingsDialogPageState extends BasePageState {
   ReaderMokuroSource get source => ReaderMokuroSource.instance;
+  bool _driveAccountBusy = false;
 
   @override
   Widget build(BuildContext context) {
@@ -66,11 +67,64 @@ class _MokuroSettingsDialogPageState extends BasePageState {
               buildInvertPageTurningSwitch(),
               buildUseDarkThemeSwitch(),
               buildExtendPageSwitch(),
+              const Divider(),
+              buildDriveProgress(),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Widget buildDriveProgress() {
+    final email = source.driveProgressEmail;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Google Drive reading progress'),
+        Text(!source.driveProgressAvailable
+            ? 'This build is not configured for Google Drive sign-in.'
+            : email == null
+                ? 'Connect to sync the page you last read in imported Mokuro volumes. Manga files stay on your device.'
+                : 'Syncing bookmarks with $email.'),
+        if (source.driveProgressAvailable)
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: _driveAccountBusy
+                    ? null
+                    : () => _changeDriveAccount(source.connectDriveProgress),
+                child: Text(email == null ? 'Connect Google Drive' : 'Reconnect'),
+              ),
+              if (email != null)
+                TextButton(
+                  onPressed: _driveAccountBusy
+                      ? null
+                      : () => _changeDriveAccount(source.disconnectDriveProgress),
+                  child: const Text('Disconnect'),
+                ),
+            ],
+          ),
+        if (_driveAccountBusy) const LinearProgressIndicator(),
+      ],
+    );
+  }
+
+  Future<void> _changeDriveAccount(Future<void> Function() change) async {
+    setState(() => _driveAccountBusy = true);
+    try {
+      await change();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not change the Drive connection. Try again.'),
+        ));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _driveAccountBusy = false);
+      }
+    }
   }
 
   Widget buildEnablePageTurningSwitch() {

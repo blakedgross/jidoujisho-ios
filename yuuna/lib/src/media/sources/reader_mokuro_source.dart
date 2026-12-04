@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:filesystem_picker/filesystem_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,9 +17,19 @@ import 'package:subtitle/subtitle.dart';
 import 'package:yuuna/media.dart';
 import 'package:yuuna/models.dart';
 import 'package:yuuna/pages.dart';
+import 'package:yuuna/src/pages/implementations/mokuro_drive_picker.dart';
 import 'package:yuuna/utils.dart';
+import 'package:yuuna/src/utils/misc/mokuro_archive_web_scope.dart';
+import 'package:yuuna/src/utils/misc/mokuro_background_download.dart';
+import 'package:yuuna/src/utils/misc/mokuro_drive_account.dart';
+import 'package:yuuna/src/utils/misc/mokuro_drive_download.dart';
+import 'package:yuuna/src/utils/misc/mokuro_drive_files.dart';
+import 'package:yuuna/src/utils/misc/mokuro_progress_sync.dart';
+import 'package:yuuna/src/utils/misc/mokuro_volume_archive.dart';
 import 'package:path/path.dart' as path;
 import 'package:collection/collection.dart';
+
+enum _MokuroImport { browse, folder, archive, driveHtml, driveZipLink, downloads }
 
 /// A media source that allows the user to read manga processed by Mokuro.
 class ReaderMokuroSource extends ReaderMediaSource {
@@ -40,6 +51,81 @@ class ReaderMokuroSource extends ReaderMediaSource {
 
   static final ReaderMokuroSource _instance =
       ReaderMokuroSource._privateConstructor();
+
+  static const _driveAccountKey = 'drive_progress_account';
+  final _driveAccount = MokuroDriveAccount.instance;
+  late final _downloads = MokuroBackgroundDownload();
+  ({Directory directory, File? volume})? _downloaded;
+  Future<void>? _driveFlush;
+  DateTime? _nextDriveFlush;
+
+  @override
+  Future<void> prepareResources() => _driveAccount.prepareConfiguration();
+
+  /// Whether this build includes Google OAuth configuration.
+  bool get driveProgressAvailable => _driveAccount.isConfigured;
+
+  Map? get _savedDriveAccount =>
+      getPreference<Map?>(key: _driveAccountKey, defaultValue: null);
+
+  /// Sign-in identity used to isolate cached bookmarks and pending writes.
+  String? get driveProgressAccountId =>
+      driveProgressAvailable ? (_savedDriveAccount?['id'] as String?) : null;
+
+  /// Email displayed in the Mokuro connection settings.
+  String? get driveProgressEmail =>
+      driveProgressAvailable ? (_savedDriveAccount?['email'] as String?) : null;
+
+  /// Durable local bookmarks and Google Drive transport for this source.
+  late final driveProgress = MokuroProgressSync(
+    read: (key) => getPreference<String?>(key: key, defaultValue: null),
+    write: (key, value) => setPreference<String>(key: key, value: value),
+    tokenFor: (account) async {
+      if (driveProgressAccountId != account) {
+        return null;
+      }
+      final session = await _driveAccount.restore();
+      if (session?.accountId != account || driveProgressAccountId != account) {
+        return null;
+      }
+      return session!.accessToken();
+    },
+  );
+
+  /// Enables Drive progress after the Google consent flow completes.
+  Future<void> connectDriveProgress() async {
+    final session = await _driveAccount.connect();
+    if (session != null) {
+      await setPreference<Map>(
+        key: _driveAccountKey,
+        value: {'id': session.accountId, 'email': session.email},
+      );
+      flushDriveProgress(immediate: true);
+    }
+  }
+
+  /// Stops synchronizing without deleting either local or remote bookmarks.
+  Future<void> disconnectDriveProgress() async {
+    await deletePreference(key: _driveAccountKey);
+    await _driveAccount.disconnect();
+  }
+
+  /// At most one flush in flight. An offline upload stays in the Hive outbox.
+  void flushDriveProgress({bool immediate = false}) {
+    final account = driveProgressAccountId;
+    if (account == null || _driveFlush != null ||
+        !driveProgress.hasPending(account)) {
+      return;
+    }
+    final now = DateTime.now();
+    if (!immediate && (_nextDriveFlush?.isAfter(now) ?? false)) {
+      return;
+    }
+    _nextDriveFlush = now.add(const Duration(seconds: 12));
+    _driveFlush = driveProgress.flush(account).catchError((Object _) {
+      debugPrint('Could not upload Mokuro progress; it is still saved locally.');
+    }).whenComplete(() => _driveFlush = null);
+  }
 
   @override
   double get aspectRatio => 257 / 364;
@@ -108,6 +194,7 @@ class ReaderMokuroSource extends ReaderMediaSource {
       required WidgetRef ref,
       required AppModel appModel}) {
     return FloatingSearchBarAction(
+      showIfOpened: true,
       child: JidoujishoIconButton(
         size: Theme.of(context).textTheme.titleLarge?.fontSize,
         tooltip: t.tweaks,
@@ -128,6 +215,7 @@ class ReaderMokuroSource extends ReaderMediaSource {
       required WidgetRef ref,
       required AppModel appModel}) {
     return FloatingSearchBarAction(
+      showIfOpened: true,
       child: JidoujishoIconButton(
         size: Theme.of(context).textTheme.titleLarge?.fontSize,
         tooltip: t.catalogs,
@@ -149,6 +237,7 @@ class ReaderMokuroSource extends ReaderMediaSource {
       required AppModel appModel}) {
     final navigator = Navigator.of(context);
     return FloatingSearchBarAction(
+      showIfOpened: true,
       child: JidoujishoIconButton(
         size: Theme.of(context).textTheme.titleLarge?.fontSize,
         tooltip: t.open_url,
@@ -186,6 +275,7 @@ class ReaderMokuroSource extends ReaderMediaSource {
       required WidgetRef ref,
       required AppModel appModel}) {
     return FloatingSearchBarAction(
+      showIfOpened: true,
       child: JidoujishoIconButton(
         size: Theme.of(context).textTheme.titleLarge?.fontSize,
         tooltip: t.pick_file,
@@ -253,100 +343,404 @@ class ReaderMokuroSource extends ReaderMediaSource {
     }
   }
 
+  Future<Directory?> _importArchive(
+      BuildContext context, AppModel appModel) async {
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['zip'],
+      );
+      if (picked == null) {
+        return null;
+      }
+      final pickedPath = picked.files.single.path;
+      if (pickedPath == null) {
+        throw const FormatException('Could not open the selected ZIP.');
+      }
+      if (!context.mounted) {
+        return null;
+      }
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final progress = DialogRoute<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 24),
+                Expanded(child: Text(t.import_in_progress)),
+              ],
+            ),
+          ),
+        ),
+      );
+      unawaited(navigator.push(progress));
+      try {
+        final destination = await _mokuroDirectory(appModel);
+        return await importMokuroArchive(File(pickedPath), destination);
+      } finally {
+        if (progress.isActive) {
+          navigator.removeRoute(progress);
+        }
+      }
+    } on FormatException catch (error) {
+      Fluttertoast.showToast(msg: error.message);
+    } on PlatformException catch (error) {
+      Fluttertoast.showToast(msg: error.message ?? 'Could not open the ZIP.');
+    } on IOException {
+      Fluttertoast.showToast(
+          msg: 'Could not import the ZIP. Check available storage.');
+    }
+    return null;
+  }
+
+  Future<Directory> _mokuroDirectory(AppModel appModel) =>
+      Directory(path.join(appModel.sharedDocumentsDirectory.path, 'Mokuro'))
+          .create(recursive: true);
+
+  Future<void> _importDriveZip(BuildContext context, WidgetRef ref,
+      AppModel appModel) async {
+    final link = await _askForDriveLink(context);
+    if (link == null || !context.mounted) {
+      return;
+    }
+    final Uri download;
+    try {
+      download = mokuroDriveDownloadUri(link);
+    } on FormatException catch (error) {
+      Fluttertoast.showToast(msg: error.message);
+      return;
+    }
+    _downloads.start('Google Drive ZIP', (work) async {
+      final temporary = await (await getTemporaryDirectory())
+          .createTemp('mokuro-drive-');
+      try {
+        work.checkActive();
+        final archive = File(path.join(temporary.path, 'volume.zip'));
+        await downloadMokuroDriveArchive(download, archive,
+            onProgress: work.bytes, registerCancel: work.registerCancel);
+        work.checkActive();
+        final destination = await _mokuroDirectory(appModel);
+        work.checkActive();
+        work.text('Checking and saving manga…');
+        final directory = await importMokuroArchive(archive, destination);
+        _downloaded = (directory: directory, volume: null);
+      } finally {
+        try {
+          await temporary.delete(recursive: true);
+        } on FileSystemException {
+          // An OS-managed temporary file may already have been removed.
+        }
+      }
+    });
+    await _showDriveDownload(context, ref, appModel);
+  }
+
+  Future<String?> _askForDriveLink(BuildContext context) {
+    var link = '';
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Import a Google Drive ZIP link'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                  'Paste a downloadable link to a ZIP containing the Mokuro HTML and its image folder. '
+                  'For private files, use Import ZIP from Files instead.'),
+              TextField(
+                autofocus: true,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(labelText: 'Google Drive link'),
+                onChanged: (value) => link = value,
+                onSubmitted: (value) => Navigator.pop(context, value),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(t.dialog_cancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, link),
+            child: Text(t.dialog_import),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _importDriveHtml(BuildContext context, WidgetRef ref,
+      AppModel appModel) async {
+    if (!driveProgressAvailable) {
+      Fluttertoast.showToast(
+          msg: 'This build is not configured for Google Drive sign-in.');
+      return;
+    }
+    MokuroDriveFiles? drive;
+    try {
+      final session = await _driveAccount.connectForImport();
+      if (session == null || !context.mounted) {
+        return;
+      }
+      final files = MokuroDriveFiles(tokenFor: session.importAccessToken);
+      drive = files;
+      final folderKey = 'drive_start_folder_${session.accountId}';
+      final stored = getPreference<Map?>(key: folderKey, defaultValue: null);
+      final id = stored?['id'];
+      final name = stored?['name'];
+      final selected = await Navigator.of(context).push<MokuroDriveFile>(
+        MaterialPageRoute(
+          builder: (_) => MokuroDrivePicker(
+            drive: files,
+            preferred: id is String && name is String ? (id: id, name: name) : null,
+            savePreferred: (folder) => setPreference<Map>(
+              key: folderKey, value: {'id': folder.id, 'name': folder.name},
+            ),
+          ),
+        ),
+      );
+      files.close();
+      drive = null;
+      if (selected == null || !context.mounted) {
+        return;
+      }
+      if (driveProgressAccountId != session.accountId) {
+        final sync = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Sync reading progress?'),
+            content: Text(
+                'Save your last-read page to ${session.email} so you can resume '
+                'on another device. Only bookmarks are uploaded.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Download only'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Download and sync'),
+              ),
+            ],
+          ),
+        );
+        if (sync == null || !context.mounted) {
+          return;
+        }
+        if (sync) {
+          try {
+            await connectDriveProgress();
+          } catch (_) {
+            // Keep the requested offline import if sync could not be enabled.
+          }
+          if (driveProgressAccountId != session.accountId) {
+            Fluttertoast.showToast(msg: 'Drive progress sync was not enabled.');
+          }
+        }
+      }
+      if (!context.mounted) {
+        return;
+      }
+      _downloads.start(selected.name, (work) async {
+        final transfer = MokuroDriveFiles(tokenFor: session.importAccessToken);
+        try {
+          final destination = await _mokuroDirectory(appModel);
+          work.checkActive();
+          final volume = await transfer.importVolume(selected, destination,
+              onProgress: work.bytes, registerCancel: work.registerCancel);
+          _downloaded = (directory: volume.parent, volume: volume);
+        } finally {
+          transfer.close();
+        }
+      });
+      await _showDriveDownload(context, ref, appModel);
+    } on FormatException catch (error) {
+      Fluttertoast.showToast(msg: error.message);
+    } on IOException {
+      Fluttertoast.showToast(
+          msg: 'Could not download the manga. Check storage and your connection.');
+    } catch (_) {
+      Fluttertoast.showToast(msg: 'Could not connect to Google Drive.');
+    } finally {
+      drive?.close();
+    }
+  }
+
+  Future<void> _showDriveDownload(
+      BuildContext context, WidgetRef ref, AppModel appModel) async {
+    final selected = await showDialog<({Directory directory, File? volume})>(
+      context: context,
+      builder: (dialogContext) => ValueListenableBuilder(
+        valueListenable: _downloads,
+        builder: (_, status, __) => AlertDialog(
+          title: const Text('Drive downloads'),
+          content: status == null
+              ? const Text('No Google Drive downloads yet.')
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(status.title, maxLines: 2,
+                        overflow: TextOverflow.ellipsis),
+                    if (status.active) ...[
+                      const SizedBox(height: 12),
+                      LinearProgressIndicator(value: status.fraction,
+                          semanticsLabel: 'Manga download progress'),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(status.detail),
+                    if (status.active && !status.canBackground)
+                      const Text('Keep the app open to finish this download.'),
+                  ],
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(status?.active == true && status!.canBackground
+                  ? 'Continue in background' : 'Close'),
+            ),
+            if (status?.ready == true)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, _downloaded),
+                child: const Text('Open'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null || !context.mounted) {
+      return;
+    }
+    final volume = selected.volume;
+    if (volume != null) {
+      await _openMokuroFile(volume.path, context, ref, appModel);
+    } else {
+      await _openMokuroFolder(selected.directory, context, ref, appModel);
+    }
+  }
+
   /// Launches a file picker and opens a media
   void launchFilePicker(
       {required BuildContext context,
       required WidgetRef ref,
       required AppModel appModel}) async {
-    bool importFolder = Platform.isIOS;
-    if (Platform.isAndroid) {
-      // Keep direct access to local storage, including locations Android's
-      // system picker cannot grant as a whole directory.
-      final mode = await showDialog<bool>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: Text(t.pick_file),
-          children: [
+    final mode = await showDialog<_MokuroImport>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(t.pick_file),
+        children: [
+          if (Platform.isAndroid)
             SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, false),
+              onPressed: () => Navigator.pop(context, _MokuroImport.browse),
               child: Text(t.dialog_browse),
             ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text('${t.dialog_import} ${t.dialog_directory}'),
-            ),
-          ],
-        ),
-      );
-      if (mode == null) {
-        return;
-      }
-      importFolder = mode;
-    }
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _MokuroImport.folder),
+            child: Text('${t.dialog_import} ${t.dialog_directory}'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _MokuroImport.archive),
+            child: const Text('Import ZIP from Files'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _MokuroImport.driveHtml),
+            child: const Text('Browse Google Drive for Mokuro HTML'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _MokuroImport.driveZipLink),
+            child: const Text('Import a Google Drive ZIP link'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, _MokuroImport.downloads),
+            child: const Text('Drive downloads'),
+          ),
+        ],
+      ),
+    );
 
+    if (!context.mounted || mode == null) {
+      return;
+    }
+    if (mode == _MokuroImport.downloads ||
+        ((mode == _MokuroImport.driveHtml || mode == _MokuroImport.driveZipLink) &&
+            _downloads.value?.active == true)) {
+      await _showDriveDownload(context, ref, appModel);
+    } else if (mode == _MokuroImport.driveHtml) {
+      await _importDriveHtml(context, ref, appModel);
+    } else if (mode == _MokuroImport.driveZipLink) {
+      await _importDriveZip(context, ref, appModel);
+    } else if (mode == _MokuroImport.browse) {
+      final roots = await appModel.getFilePickerDirectoriesForMediaType(mediaType);
+      if (context.mounted) {
+        await _pickAndOpenMokuroFile(roots, context, ref, appModel);
+      }
+    } else {
+      final folder = mode == _MokuroImport.folder
+          ? await importFolderFromFiles(context: context, appModel: appModel)
+          : await _importArchive(context, appModel);
+      if (folder != null && context.mounted) {
+        await _openMokuroFolder(folder, context, ref, appModel);
+      }
+    }
+  }
+
+  Future<void> _openMokuroFolder(Directory folder, BuildContext context,
+      WidgetRef ref, AppModel appModel) async {
+    final volumes = await folder
+        .list(recursive: true, followLinks: false)
+        .where((entry) => entry is File)
+        .map((file) => file.path)
+        .where((filePath) => filePath.toLowerCase().endsWith('.html'))
+        .take(2)
+        .toList();
     if (!context.mounted) {
       return;
     }
-    final List<Directory> rootDirectories;
-
-    Iterable<String>? filePaths;
-
-    // A folder with a single volume opens directly; otherwise choose a
-    // volume from inside the imported folder.
-    if (importFolder) {
-      Directory? folder =
-          await importFolderFromFiles(context: context, appModel: appModel);
-      if (folder == null) {
-        return;
-      }
-
-      List<String> volumes = await folder
-          .list(recursive: true, followLinks: false)
-          .where((entry) => entry is File)
-          .map((file) => file.path)
-          .where((filePath) => filePath.toLowerCase().endsWith('.html'))
-          .take(2)
-          .toList();
-      if (volumes.isEmpty) {
-        Fluttertoast.showToast(msg: t.invalid_mokuro_file);
-        return;
-      }
-      if (volumes.length == 1) {
-        filePaths = volumes;
-      }
-      rootDirectories = [folder];
+    if (volumes.isEmpty) {
+      Fluttertoast.showToast(msg: t.invalid_mokuro_file);
+    } else if (volumes.length == 1) {
+      await _openMokuroFile(volumes.single, context, ref, appModel);
     } else {
-      rootDirectories =
-          await appModel.getFilePickerDirectoriesForMediaType(mediaType);
+      await _pickAndOpenMokuroFile([folder], context, ref, appModel);
     }
+  }
 
-    if (filePaths == null && context.mounted) {
-      List<String> usedFiles = appModel
-          .getMediaSourceHistory(mediaSource: this)
-          .map((item) => item.mediaIdentifier)
-          .map((e) => e.replaceAll('file://', ''))
-          .toList();
-
-      filePaths = await FilesystemPicker.open(
-        allowedExtensions: ['.html'],
-        context: context,
-        rootDirectories: rootDirectories,
-        fsType: FilesystemType.file,
-        title: '',
-        pickText: t.dialog_select,
-        cancelText: t.dialog_cancel,
-        themeData: Theme.of(context),
-        folderIconColor: Theme.of(context).colorScheme.primary,
-        usedFiles: usedFiles,
-        currentActiveFile: appModel.currentMediaItem?.mediaIdentifier,
-      );
+  Future<void> _pickAndOpenMokuroFile(List<Directory> roots,
+      BuildContext context, WidgetRef ref, AppModel appModel) async {
+    final usedFiles = appModel
+        .getMediaSourceHistory(mediaSource: this)
+        .map((item) => item.mediaIdentifier.replaceAll('file://', ''))
+        .toList();
+    final paths = await FilesystemPicker.open(
+      allowedExtensions: ['.html'],
+      context: context,
+      rootDirectories: roots,
+      fsType: FilesystemType.file,
+      title: '',
+      pickText: t.dialog_select,
+      cancelText: t.dialog_cancel,
+      themeData: Theme.of(context),
+      folderIconColor: Theme.of(context).colorScheme.primary,
+      usedFiles: usedFiles,
+      currentActiveFile: appModel.currentMediaItem?.mediaIdentifier,
+    );
+    if (context.mounted && paths != null && paths.isNotEmpty) {
+      await _openMokuroFile(paths.first, context, ref, appModel);
     }
+  }
 
-    if (!context.mounted || filePaths == null || filePaths.isEmpty) {
-      return;
-    }
-
-    String filePath = filePaths.first;
+  Future<void> _openMokuroFile(String filePath, BuildContext context,
+      WidgetRef ref, AppModel appModel) async {
     appModel.setLastPickedDirectory(
       type: ReaderMediaType.instance,
       directory: Directory(path.dirname(filePath)),
@@ -356,13 +750,19 @@ class ReaderMokuroSource extends ReaderMediaSource {
     // WebView alive while the reader is open.
     final validation = Completer<MediaItem?>();
     bool validating = false;
+    final volume = Uri.file(filePath);
+    final archiveScope = MokuroArchiveWebScope.forVolume(
+        volume, appModel.sharedDocumentsDirectory);
+    final settings = InAppWebViewSettings(
+      allowFileAccessFromFileURLs: true,
+      allowUniversalAccessFromFileURLs: true,
+      loadsImagesAutomatically: !Platform.isAndroid,
+    );
+    archiveScope?.configure(settings);
     HeadlessInAppWebView webView = HeadlessInAppWebView(
-      initialSettings: InAppWebViewSettings(
-        allowFileAccessFromFileURLs: true,
-        allowUniversalAccessFromFileURLs: true,
-        loadsImagesAutomatically: !Platform.isAndroid,
-      ),
-      initialUrlRequest: URLRequest(url: WebUri(Uri.file(filePath).toString())),
+      initialSettings: settings,
+      initialUrlRequest: URLRequest(url: WebUri(volume.toString())),
+      shouldOverrideUrlLoading: archiveScope?.navigationPolicy,
       onRenderProcessGone: (controller, detail) {
         if (!validation.isCompleted) {
           validation.complete(null);
@@ -396,7 +796,10 @@ class ReaderMokuroSource extends ReaderMediaSource {
     MediaItem? item;
     try {
       await webView.run();
-      item = await validation.future;
+      item = archiveScope == null
+          ? await validation.future
+          : await validation.future.timeout(const Duration(seconds: 30),
+              onTimeout: () => null);
     } finally {
       await webView.dispose();
     }
@@ -416,7 +819,7 @@ class ReaderMokuroSource extends ReaderMediaSource {
     required InAppWebViewController controller,
   }) async {
     String title = await controller.getTitle() ?? '';
-    Uri url = (await controller.getUrl())!..removeFragment();
+    Uri url = (await controller.getUrl())!.removeFragment();
 
     MediaItem? item = appModel
         .getMediaTypeHistory(mediaType: mediaType)
@@ -447,10 +850,18 @@ var bgImage = document.body.getElementsByClassName('pageContainer')[0].style.bac
 bgImage.substring(5, bgImage.length - 2);
 ''');
 
-    String imageUrl = getImageUrl(
-      relativeUrl: relativeUrl,
-      mediaIdentifier: url.toString(),
-    );
+    final archiveScope = MokuroArchiveWebScope.forVolume(
+        url, appModel.sharedDocumentsDirectory);
+    final String imageUrl;
+    if (archiveScope != null) {
+      final image = archiveScope.resolveImage(relativeUrl);
+      if (image == null || !File.fromUri(image).existsSync()) {
+        return null;
+      }
+      imageUrl = image.toString();
+    } else {
+      imageUrl = getImageUrl(relativeUrl: relativeUrl, mediaIdentifier: url.toString());
+    }
 
     return MediaItem(
       canDelete: true,
@@ -535,6 +946,17 @@ bgImage.substring(5, bgImage.length - 2);
     );
   }
 
+  static const _firstPageIsCoverKey = 'first_page_is_cover';
+
+  /// Local layout preference shared by all Mokuro volumes. Null lets the
+  /// volume use its own setting until the user makes a choice in the menu.
+  bool? get firstPageIsCover =>
+      getPreference<bool?>(key: _firstPageIsCoverKey, defaultValue: null);
+
+  /// Remembers a choice from the Mokuro menu without changing progress.
+  Future<void> setFirstPageIsCover(bool value) =>
+      setPreference<bool>(key: _firstPageIsCoverKey, value: value);
+
   /// Whether the reader will inject dark theme.
   bool get useDarkTheme {
     return getPreference<bool>(
@@ -580,12 +1002,16 @@ bgImage.substring(5, bgImage.length - 2);
 
     if (data != null) {
       if (item.mediaIdentifier.startsWith('file://')) {
-        String absolutePath = Uri.decodeFull(
-            Uri.parse(item.mediaIdentifier.replaceFirst('file://', ''))
-                .resolve(data)
-                .toString());
-
-        File originalFile = File(absolutePath);
+        final volume = Uri.parse(item.mediaIdentifier);
+        final archiveScope = MokuroArchiveWebScope.forVolume(
+            volume, appModel.sharedDocumentsDirectory);
+        final image = archiveScope != null
+            ? archiveScope.resolveImage(data)
+            : volume.resolve(data);
+        if (image == null || image.scheme != 'file') {
+          return imageFiles;
+        }
+        final originalFile = File.fromUri(image);
         originalFile.copySync(file.path);
 
         imageFiles.add(NetworkToFileImage(file: file));

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:yuuna/media.dart';
+import 'package:yuuna/src/utils/misc/openai_chat_models.dart';
 import 'package:yuuna/utils.dart';
 
 /// Raised when [OpenAiChat] cannot get an answer, with a message for the
@@ -37,15 +38,17 @@ class OpenAiChat {
       throw OpenAiChatException(t.openai_missing_api_key);
     }
 
-    String reasoningEffort = source.reasoningEffort;
+    final model = source.model;
+    final reasoningEffort =
+        OpenAiChatModels.compatibleReasoningEffort(model, source.reasoningEffort);
     http.Request request = http.Request('POST', _endpoint)
       ..headers.addAll({
         'Authorization': 'Bearer $apiKey',
         'Content-Type': 'application/json',
       })
       ..body = jsonEncode({
-        'model': source.model,
-        if (reasoningEffort.isNotEmpty) 'reasoning_effort': reasoningEffort,
+        'model': model,
+        if (reasoningEffort != null) 'reasoning_effort': reasoningEffort,
         'stream': true,
         'messages': messages,
       });

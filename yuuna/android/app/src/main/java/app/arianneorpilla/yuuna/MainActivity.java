@@ -11,5 +11,8 @@ public class MainActivity extends AudioServiceActivity {
         if (!flutterEngine.getPlugins().has(FolderImportPlugin.class)) {
             flutterEngine.getPlugins().add(new FolderImportPlugin());
         }
+        if (!flutterEngine.getPlugins().has(MokuroDownloadPlugin.class)) {
+            flutterEngine.getPlugins().add(new MokuroDownloadPlugin());
+        }
     }
 }

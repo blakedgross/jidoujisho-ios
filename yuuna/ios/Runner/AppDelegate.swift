@@ -1,9 +1,12 @@
+import BackgroundTasks
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let mokuroDownloadBackground = MokuroDownloadBackground()
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -15,6 +18,217 @@ import UniformTypeIdentifiers
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "FolderImportPlugin") {
       FolderImportPlugin.register(with: registrar)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MokuroDownloadBackground") {
+      mokuroDownloadBackground.connect(to: registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MokuroDriveConfiguration") {
+      let channel = FlutterMethodChannel(
+        name: "app.arianneorpilla.yuuna/mokuro_drive_configuration",
+        binaryMessenger: registrar.messenger()
+      )
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "clientId" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        let type = types?.first { $0["CFBundleURLName"] as? String == "mokuro-drive-oauth" }
+        let scheme = (type?["CFBundleURLSchemes"] as? [String])?.first
+        guard let scheme, scheme.hasPrefix("com.googleusercontent.apps.") else {
+          result(nil)
+          return
+        }
+        result(scheme.split(separator: ".", omittingEmptySubsequences: false).reversed().joined(separator: "."))
+      }
+    }
+  }
+}
+
+@MainActor
+private final class MokuroDownloadBackground {
+  private static let progressUnits: Int64 = 10_000
+  private static let preparing = NSLocalizedString(
+    "Preparing download…", comment: "Initial subtitle for a Mokuro download in the system task UI"
+  )
+
+  // The scheduler can deliver its launch callback after Dart has already finished.
+  // Keep only the identifier and outcome in that callback, not the live download.
+  private final class ContinuedRequest {
+    let identifier: String
+    var success: Bool?
+
+    init(identifier: String) {
+      self.identifier = identifier
+    }
+  }
+
+  @MainActor
+  private final class Download {
+    let id: Int
+    var request: ContinuedRequest?
+    var task: BGTask?
+    var assertion: UIBackgroundTaskIdentifier = .invalid
+    var completedUnits: Int64?
+    var detail = MokuroDownloadBackground.preparing
+
+    init(id: Int) {
+      self.id = id
+    }
+  }
+
+  private var channel: FlutterMethodChannel?
+  private var download: Download?
+
+  func connect(to messenger: FlutterBinaryMessenger) {
+    channel?.setMethodCallHandler(nil)
+    finish(success: false)
+    let channel = FlutterMethodChannel(
+      name: "app.arianneorpilla.yuuna/mokuro_download_background", binaryMessenger: messenger
+    )
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self.handle(call, result: result)
+    }
+  }
+
+  private func handle(_ call: FlutterMethodCall, result: FlutterResult) {
+    let arguments = call.arguments as? [String: Any]
+    let id = arguments?["id"] as? Int
+    switch call.method {
+    case "start":
+      guard let id, let title = arguments?["title"] as? String else {
+        result(false)
+        return
+      }
+      result(start(id: id, title: title))
+    case "progress":
+      if let download, download.id == id, let detail = arguments?["detail"] as? String,
+         #available(iOS 26.0, *) {
+        download.detail = detail
+        if let fraction = arguments?["fraction"] as? Double, fraction.isFinite {
+          download.completedUnits = Int64(min(1, max(0, fraction)) * Double(Self.progressUnits))
+        } else {
+          download.completedUnits = nil
+        }
+        applyProgress(download)
+      }
+      result(nil)
+    case "finish":
+      if let download, download.id == id {
+        finish(success: arguments?["success"] as? Bool ?? false)
+      }
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func start(id: Int, title: String) -> Bool {
+    let application = UIApplication.shared
+    guard download == nil, application.applicationState != .background else { return false }
+    let download = Download(id: id)
+    self.download = download
+    if #available(iOS 26.0, *), startContinued(download, title: title) {
+      return true
+    }
+    download.request = nil
+    let assertion = application.beginBackgroundTask(withName: title) { [weak self, weak download] in
+      if let download { self?.expire(download) }
+    }
+    if assertion != .invalid {
+      if self.download === download {
+        download.assertion = assertion
+        return true
+      }
+      application.endBackgroundTask(assertion)
+    }
+    self.download = nil
+    return false
+  }
+
+  @available(iOS 26.0, *)
+  private func startContinued(_ download: Download, title: String) -> Bool {
+    guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+    let identifier = "\(bundleID).mokuroDownload.\(UUID().uuidString)"
+    let pending = ContinuedRequest(identifier: identifier)
+    let scheduler = BGTaskScheduler.shared
+    // Continued-processing identifiers are registered dynamically, once per request.
+    guard scheduler.register(forTaskWithIdentifier: identifier, using: .main, launchHandler: {
+      [weak self] task in
+      MainActor.assumeIsolated {
+        guard let self, let download = self.download, download.request === pending,
+              let task = task as? BGContinuedProcessingTask else {
+          task.setTaskCompleted(success: pending.success ?? false)
+          return
+        }
+        download.task = task
+        // The registration queue covers launch, not expiration.
+        task.expirationHandler = { @Sendable [weak self, weak download] in
+          DispatchQueue.main.async { [weak self, weak download] in
+            if let download { self?.expire(download) }
+          }
+        }
+        self.applyProgress(download)
+      }
+    }) else { return false }
+
+    download.request = pending
+    let request = BGContinuedProcessingTaskRequest(
+      identifier: identifier, title: title, subtitle: download.detail
+    )
+    // Dart is already starting this download; a deferred launch cannot protect it.
+    request.strategy = .fail
+    do {
+      try scheduler.submit(request)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  @available(iOS 26.0, *)
+  private func applyProgress(_ download: Download) {
+    guard let task = download.task as? BGContinuedProcessingTask else { return }
+    let progress = task.progress
+    let totalUnits = download.completedUnits == nil ? -1 : Self.progressUnits
+    if progress.totalUnitCount != totalUnits { progress.totalUnitCount = totalUnits }
+    if let completedUnits = download.completedUnits, progress.completedUnitCount != completedUnits {
+      progress.completedUnitCount = completedUnits
+    }
+    if task.subtitle != download.detail {
+      task.updateTitle(task.title, subtitle: download.detail)
+    }
+  }
+
+  private func expire(_ download: Download) {
+    guard self.download === download else { return }
+    channel?.invokeMethod("expired", arguments: download.id)
+    finish(success: false)
+  }
+
+  private func finish(success: Bool) {
+    guard let download else { return }
+    self.download = nil
+    if let request = download.request {
+      request.success = success
+      if let task = download.task {
+        task.expirationHandler = nil
+        if success, #available(iOS 26.0, *) {
+          download.completedUnits = Self.progressUnits
+          applyProgress(download)
+        }
+        task.setTaskCompleted(success: success)
+      } else {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: request.identifier)
+      }
+    }
+    if download.assertion != .invalid {
+      UIApplication.shared.endBackgroundTask(download.assertion)
     }
   }
 }

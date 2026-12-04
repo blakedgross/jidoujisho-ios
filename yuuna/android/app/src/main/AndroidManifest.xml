@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="jidoujisho"
@@ -95,6 +97,10 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".MokuroDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"/>
         <!-- Used for dictionary search via global context menu option -->
         <service android:name="com.gomes.nowplaying.NowPlayingListenerService"
             android:label="NowPlayingListenerService"

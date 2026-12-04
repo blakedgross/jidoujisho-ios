@@ -67,6 +67,7 @@ dependencies:
   fluttertoast: ^10.0.2
   foldable: ^1.0.5
   google_fonts: ^6.2.1
+  google_sign_in: ^7.2.0
   hive: ^2.0.6
   hive_flutter: ^1.1.0
   html: ^0.15.5
